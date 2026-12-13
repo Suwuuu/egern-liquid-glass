@@ -1,11 +1,12 @@
 /**
  * Aura Glass — iOS 26 / iOS 27 原生液态玻璃小组件 (Egern 专用真机兼容版)
  *
- * 针对真机灰屏/空白快照的稳定性保障：
- * 1. 根容器使用真机验证的 "#00000000" 全透明底色，交由 iOS 26/27 ChronoKit 原生渲染液态玻璃折射；
- * 2. 全面移除可能触发旧版 Egern JSONDecoder 类型不匹配的 borderRadius: "auto"、小数 borderWidth、
- *    shadowOffset 以及带空格 rgba 渐变，统一使用纯数值圆角与标准 8 位 #RRGGBBAA 自适应半透明色；
- * 3. 全局 1.9 秒硬超时保护 (Promise.race) + 顶层 try/catch 兜底，彻底杜绝 iOS WidgetKit 首屏快照超时灰屏。
+ * 针对真机透明玻璃与灰屏的稳定性保障：
+ * 1. 根容器 (type: "widget") 完全不声明 backgroundColor 与 backgroundGradient ——
+ *    在 WidgetKit 中显式传入 Color.clear (#00000000) 会在默认模式下退化为纯黑/深色实心底，
+ *    唯有完全省略根背景属性，Egern 才会交由 iOS 26/27 系统宿主渲染原生液态玻璃材质；
+ * 2. 内层卡片采用真机验证的起止同色 backgroundGradient 半透明层（并提供 frameless 纯悬浮无框模式）；
+ * 3. 全局 1.9 秒硬超时保护 (Promise.race) + 顶层 try/catch 兜底，杜绝首屏快照超时灰屏。
  */
 
 const STORAGE_KEY = "aura_liquid_glass_state_v2";
@@ -181,31 +182,28 @@ async function buildAuraGlassWidget(ctx) {
 function createGlassPalette(tint) {
   const dual = (light, dark) => ({ light, dark });
 
-  if (tint === "obsidian") {
+  if (tint === "frameless") {
+    // 纯悬浮无内框模式：连内层卡片底框也完全透明，仅文字与光环悬浮于系统液态玻璃之上
     return {
-      rootBg: "#00000000",
-      cardBg: dual("#0F172A47", "#090E1A54"),
-      cardBorder: dual("#FFFFFF66", "#FFFFFF2E"),
-      pillBg: dual("#0F172A36", "#FFFFFF14"),
-      pillBorder: dual("#FFFFFF4D", "#FFFFFF24"),
-      ink: "#FFFFFF",
-      sub: "#FFFFFFC7",
-      muted: "#FFFFFF8A",
-      cyan: "#5CE1E6",
-      blue: "#60A5FA",
-      good: "#34D399",
-      warn: "#FBBF24",
-      bad: "#FB7185"
+      frameless: true,
+      cardFill: null,
+      pillFill: null,
+      ink: dual("#0B1324", "#FFFFFF"),
+      sub: dual("#0F172AC7", "#FFFFFFCC"),
+      muted: dual("#0F172A88", "#FFFFFF88"),
+      cyan: dual("#0284C7", "#38BDF8"),
+      blue: dual("#2563EB", "#60A5FA"),
+      good: dual("#059669", "#34D399"),
+      warn: dual("#D97706", "#FBBF24"),
+      bad: dual("#E11D48", "#FB7185")
     };
   }
 
   if (tint === "aurora") {
     return {
-      rootBg: "#00000000",
-      cardBg: dual("#E6F7FF78", "#38BDF81F"),
-      cardBorder: dual("#FFFFFFB8", "#7DD3FC40"),
-      pillBg: dual("#F3E8FF66", "#A78BFA1C"),
-      pillBorder: dual("#FFFFFF99", "#C4B5FD30"),
+      frameless: false,
+      cardFill: dual("#E6F7FF66", "#38BDF818"),
+      pillFill: dual("#F3E8FF54", "#A78BFA16"),
       ink: dual("#0B1324", "#FFFFFF"),
       sub: dual("#0F172AC2", "#FFFFFFC7"),
       muted: dual("#0F172A85", "#FFFFFF85"),
@@ -217,13 +215,11 @@ function createGlassPalette(tint) {
     };
   }
 
-  // 默认 crystal：纯净无色偏晶透液态玻璃
+  // 默认 crystal：纯净无色偏超薄晶透层（根背景完全留空交给系统 Liquid Glass）
   return {
-    rootBg: "#00000000",
-    cardBg: dual("#FFFFFF73", "#FFFFFF17"),
-    cardBorder: dual("#FFFFFFB0", "#FFFFFF30"),
-    pillBg: dual("#FFFFFF54", "#FFFFFF12"),
-    pillBorder: dual("#FFFFFF8C", "#FFFFFF24"),
+    frameless: false,
+    cardFill: dual("#FFFFFF59", "#FFFFFF14"),
+    pillFill: dual("#FFFFFF42", "#FFFFFF10"),
     ink: dual("#0B1324", "#FFFFFF"),
     sub: dual("#0F172AC2", "#FFFFFFC4"),
     muted: dual("#0F172A82", "#FFFFFF82"),
@@ -244,7 +240,6 @@ function renderSmall(m, G) {
 
   return {
     type: "widget",
-    backgroundColor: G.rootBg,
     padding: 12,
     gap: 8,
     url: m.tapUrl,
@@ -302,7 +297,6 @@ function renderMedium(m, G) {
 
   return {
     type: "widget",
-    backgroundColor: G.rootBg,
     padding: 12,
     gap: 8,
     url: m.tapUrl,
@@ -387,7 +381,6 @@ function renderLarge(m, G, isXL) {
 
   return {
     type: "widget",
-    backgroundColor: G.rootBg,
     padding: 14,
     gap: 9,
     url: m.tapUrl,
@@ -550,7 +543,6 @@ function renderEmergencyFallback(ctx, err) {
   const msg = shortenOrg(String((err && err.message) || err || "正在初始化"));
   return {
     type: "widget",
-    backgroundColor: G.rootBg,
     padding: 14,
     gap: 6,
     refreshAfter: new Date(Date.now() + 5 * 60000).toISOString(),
@@ -611,6 +603,15 @@ function spacer(length) {
   return typeof length === "number" ? { type: "spacer", length } : { type: "spacer" };
 }
 
+function solidTranslucentGradient(color) {
+  return {
+    type: "linear",
+    colors: [color, color],
+    startPoint: { x: 0, y: 0 },
+    endPoint: { x: 0, y: 1 }
+  };
+}
+
 function glassCard(G, children, opts = {}) {
   const node = {
     type: "stack",
@@ -618,12 +619,12 @@ function glassCard(G, children, opts = {}) {
     alignItems: "start",
     padding: opts.padding || [10, 10],
     gap: opts.gap !== undefined ? opts.gap : 4,
-    backgroundColor: G.cardBg,
-    borderRadius: typeof opts.borderRadius === "number" ? opts.borderRadius : 15,
-    borderWidth: 1,
-    borderColor: G.cardBorder,
+    borderRadius: typeof opts.borderRadius === "number" ? opts.borderRadius : 16,
     children: children.filter(Boolean)
   };
+  if (!G.frameless && G.cardFill) {
+    node.backgroundGradient = solidTranslucentGradient(G.cardFill);
+  }
   if (opts.flex !== undefined) node.flex = opts.flex;
   if (opts.height !== undefined) node.height = opts.height;
   return node;
@@ -636,12 +637,12 @@ function glassPill(G, children, opts = {}) {
     alignItems: "center",
     padding: opts.padding || [4, 9],
     gap: opts.gap !== undefined ? opts.gap : 5,
-    backgroundColor: G.pillBg,
     borderRadius: typeof opts.borderRadius === "number" ? opts.borderRadius : 99,
-    borderWidth: 1,
-    borderColor: G.pillBorder,
     children: children.filter(Boolean)
   };
+  if (!G.frameless && G.pillFill) {
+    node.backgroundGradient = solidTranslucentGradient(G.pillFill);
+  }
   if (opts.flex !== undefined) node.flex = opts.flex;
   if (opts.height !== undefined) node.height = opts.height;
   return node;
@@ -685,10 +686,10 @@ function buildRingSvgUri(score) {
 
   const svg =
     `<svg xmlns="http://www.w3.org/2000/svg" width="126" height="126" viewBox="0 0 42 42">` +
-    `<circle cx="21" cy="21" r="${r}" fill="rgba(15,23,42,0.22)" stroke="rgba(255,255,255,0.28)" stroke-width="3.4"/>` +
+    `<circle cx="21" cy="21" r="${r}" fill="none" stroke="#8E8E93" stroke-opacity="0.28" stroke-width="3.4"/>` +
     `<circle cx="21" cy="21" r="${r}" fill="none" stroke="${color}" stroke-width="3.4" stroke-linecap="round" ` +
     `stroke-dasharray="${dash} ${rest}" transform="rotate(-90 21 21)"/>` +
-    `<text x="21" y="24.6" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,sans-serif" font-size="10.5" font-weight="700" fill="#FFFFFF">${val}</text>` +
+    `<text x="21" y="24.6" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,sans-serif" font-size="10.5" font-weight="700" fill="${color}">${val}</text>` +
     `</svg>`;
 
   return encodeSvgDataUri(svg);
@@ -1026,7 +1027,7 @@ function trunc(str, n) {
 
 function normalizeTint(val) {
   const v = cleanStr(val).toLowerCase();
-  if (v === "aurora" || v === "obsidian") return v;
+  if (v === "aurora" || v === "frameless") return v;
   return "crystal";
 }
 
