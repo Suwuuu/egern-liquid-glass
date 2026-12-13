@@ -1,14 +1,12 @@
 /**
- * Aura Glass v3 — 彩色桌面模式专用 iOS 26 / iOS 27 液态玻璃小组件 (Egern 模块)
+ * Aura Glass v4 — 彩色桌面模式专用 iOS 26 / iOS 27 无卡片液态玻璃小组件 (Egern 模块)
  *
- * 为什么在 iOS「彩色桌面（默认图标模式）」下必须配合壁纸切片 + 光学着色器：
- * - iOS WidgetKit 在「彩色/默认模式」下禁止任何第三方小组件读取底层实时壁纸，不设背景图时系统强制垫深色/浅色实心底板。
- * - 本脚本完全从零自研了两部分：
- *   1. 内置免服务器本地 Safari 液态玻璃工作台 (http://example.com/aura-glass)：
- *      由 Egern http_request 本地拦截响应，照片 100% 留在手机本地；支持全系 iPhone 分辨率自动识别、
- *      超椭圆边缘曲面透镜折射位移 (Meniscus SDF Refraction + 微色散)、可调柔焦雾度与 45° 菲涅尔镜面高光边；
- *   2. 小组件渲染引擎：从 ctx.storage 读取对应桌面坐标的液态玻璃壁纸切片设为根 backgroundImage，
- *      并根据该区域壁纸真实亮度自动切换深/浅色高对比文字，在保持彩色桌面图标的同时呈现原生级液态玻璃通透感。
+ * 设计理念：
+ * - 整块小组件即是一整片完整的液态玻璃（Liquid Glass），彻底摒弃发灰生硬的内嵌圆角卡片与胶囊框；
+ * - 内部采用以文字为主的排版层级 + 0.5pt 极细渐隐蚀刻玻璃线条分区，让通透壁纸折射与信息本身成为主角；
+ * - 内置免服务器本地 Safari 液态玻璃工作台 (http://httpforever.com/aura-glass)：
+ *   由 Egern http_request 本地拦截响应，照片 100% 留在手机本地；支持全系 iPhone 分辨率自动识别、
+ *   22pt 连续曲率超椭圆 (p=4 Squircle) 边缘曲面透镜折射位移、玻璃表面轻盈光学光泽与 45° 菲涅尔高光边。
  */
 
 const STUDIO_URL = "http://httpforever.com/aura-glass";
@@ -365,27 +363,28 @@ function buildStudioHtml(currentMeta) {
   <div class="card">
     <div class="step-title"><span>3. iOS 26/27 液态玻璃光学折射</span></div>
     <div class="seg-row" id="presetRow">
-      <div class="seg-btn active" data-preset="droplet">💧 原生薄边液态</div>
-      <div class="seg-btn" data-preset="seamless">🪟 无缝全隐形底</div>
-      <div class="seg-btn" data-preset="frosted">🌫️ 凝霜柔焦玻璃</div>
+      <div class="seg-btn active" data-preset="droplet">💧 清透液态玻璃</div>
+      <div class="seg-btn" data-preset="clear">✨ 极致通透薄边</div>
+      <div class="seg-btn" data-preset="frosted">🌫️ 柔和凝霜液态</div>
+      <div class="seg-btn" data-preset="seamless">🪟 无缝隐形底</div>
     </div>
     <div class="slider-row">
       <span class="lbl">边缘透镜折射</span>
-      <input type="range" id="refractInput" min="0" max="18" value="7">
-      <span class="val" id="refractVal">7</span>
+      <input type="range" id="refractInput" min="0" max="18" value="8">
+      <span class="val" id="refractVal">8</span>
     </div>
     <div class="slider-row">
-      <span class="lbl">玻璃柔焦雾度</span>
-      <input type="range" id="blurInput" min="0" max="18" value="0">
-      <span class="val" id="blurVal">0px</span>
+      <span class="lbl">玻璃光学柔化</span>
+      <input type="range" id="blurInput" min="0" max="18" value="2">
+      <span class="val" id="blurVal">2px</span>
     </div>
     <div class="slider-row">
-      <span class="lbl">边缘高光强度</span>
-      <input type="range" id="rimInput" min="0" max="100" value="38">
-      <span class="val" id="rimVal">38%</span>
+      <span class="lbl">玻璃光泽高光</span>
+      <input type="range" id="rimInput" min="0" max="100" value="46">
+      <span class="val" id="rimVal">46%</span>
     </div>
     <div class="preview-wrap">
-      <div class="hint" style="margin-bottom:8px;">实时光学折射预览（注意圆角边缘的水滴弯曲折射与菲涅尔高光）：</div>
+      <div class="hint" style="margin-bottom:8px;">实时液态玻璃预览（无内卡片，由极细玻璃线分区，直接呈现整块晶透玻璃质感）：</div>
       <canvas id="previewCanvas" width="680" height="318"></canvas>
     </div>
   </div>
@@ -612,19 +611,31 @@ function renderLiquidGlassSlice(img, rect, opts, targetCanvas) {
         }
 
         if (rimGain > 0) {
-          // 紧贴最外沿 2-4pt 的细腻 45° 菲涅尔玻璃反光，不再产生厚重发白雾边
+          // 紧贴最外沿的细腻 45° 菲涅尔液态玻璃反光与底部冷色回光
           const lightDot = -nx * 0.72 - ny * 0.69;
-          const rimSharp = Math.pow(t, 3.4) * rimGain;
-          const spec = lightDot > 0 ? rimSharp * (14 + lightDot * 34) : rimSharp * (8 - lightDot * 16);
+          const rimSharp = Math.pow(t, 3.5) * rimGain;
+          const spec = lightDot > 0 ? rimSharp * (15 + lightDot * 38) : rimSharp * (8 - lightDot * 18);
           r = Math.min(255, r + spec);
-          g = Math.min(255, g + spec);
-          b = Math.min(255, b + spec * 1.04);
+          g = Math.min(255, g + spec * 1.01);
+          b = Math.min(255, b + spec * 1.05);
         }
       } else {
         const idx = (baseY * swTotal + baseX) * 4;
         r = blurData[idx];
         g = blurData[idx + 1];
         b = blurData[idx + 2];
+      }
+
+      // 整片液态玻璃表面的轻盈斜向光学光泽（让中心区域也具有真实弯曲玻璃质感，绝不发灰浑浊）
+      if (rimGain > 0) {
+        const ux = x / outW;
+        const uy = y / outH;
+        const diag = Math.max(0, 1 - (ux * 0.68 + uy * 0.92));
+        const sheen = Math.pow(diag, 2.2) * rimGain * 16;
+        const botBounce = Math.pow(Math.max(0, (ux + uy - 1.15) * 0.9), 2.0) * rimGain * 8;
+        r = Math.min(255, r + sheen + botBounce * 0.9);
+        g = Math.min(255, g + sheen * 1.01 + botBounce);
+        b = Math.min(255, b + sheen * 1.04 + botBounce * 1.15);
       }
 
       if ((x & 3) === 0 && (y & 3) === 0) {
@@ -650,30 +661,33 @@ function renderLiquidGlassSlice(img, rect, opts, targetCanvas) {
   };
 }
 
-// 兼容 iOS Safari 的高性能多遍缩放平滑模糊（iOS Safari 2D Canvas 不支持 ctx.filter='blur()'）
+// 兼容 iOS Safari 的高性能平滑柔化（iOS Safari 2D Canvas 不支持 ctx.filter='blur()'）
 function boxBlurCanvas(sourceCanvas, radiusPx) {
   const w = sourceCanvas.width;
   const h = sourceCanvas.height;
-  const factor = Math.max(1.5, 1 + radiusPx * 0.42);
+  const factor = Math.max(1.25, 1 + radiusPx * 0.38);
   const sw = Math.max(16, Math.round(w / factor));
   const sh = Math.max(16, Math.round(h / factor));
 
-  const tmp = document.createElement("canvas");
-  tmp.width = sw;
-  tmp.height = sh;
-  const tctx = tmp.getContext("2d");
-  tctx.imageSmoothingEnabled = true;
-  tctx.imageSmoothingQuality = "high";
-  tctx.drawImage(sourceCanvas, 0, 0, sw, sh);
+  const pass = (src, tw, th) => {
+    const c = document.createElement("canvas");
+    c.width = tw;
+    c.height = th;
+    const cctx = c.getContext("2d");
+    cctx.imageSmoothingEnabled = true;
+    cctx.imageSmoothingQuality = "high";
+    cctx.drawImage(src, 0, 0, src.width, src.height, 0, 0, tw, th);
+    return c;
+  };
 
-  const out = document.createElement("canvas");
-  out.width = w;
-  out.height = h;
-  const octx = out.getContext("2d");
-  octx.imageSmoothingEnabled = true;
-  octx.imageSmoothingQuality = "high";
-  octx.drawImage(tmp, 0, 0, sw, sh, 0, 0, w, h);
-  return out;
+  let cur = pass(sourceCanvas, sw, sh);
+  cur = pass(cur, w, h);
+  if (radiusPx >= 5) {
+    const sw2 = Math.max(16, Math.round(w / (factor * 0.85)));
+    const sh2 = Math.max(16, Math.round(h / (factor * 0.85)));
+    cur = pass(pass(cur, sw2, sh2), w, h);
+  }
+  return cur;
 }
 
 function roundRectPath(ctx, x, y, w, h, r) {
@@ -767,13 +781,17 @@ document.getElementById("presetRow").addEventListener("click", (e) => {
   preset = btn.dataset.preset;
   document.querySelectorAll("#presetRow .seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
   if (preset === "droplet") {
+    document.getElementById("refractInput").value = 8;
+    document.getElementById("blurInput").value = 2;
+    document.getElementById("rimInput").value = 46;
+  } else if (preset === "clear") {
     document.getElementById("refractInput").value = 7;
     document.getElementById("blurInput").value = 0;
-    document.getElementById("rimInput").value = 38;
+    document.getElementById("rimInput").value = 40;
   } else if (preset === "frosted") {
-    document.getElementById("refractInput").value = 9;
-    document.getElementById("blurInput").value = 7;
-    document.getElementById("rimInput").value = 45;
+    document.getElementById("refractInput").value = 10;
+    document.getElementById("blurInput").value = 8;
+    document.getElementById("rimInput").value = 52;
   } else {
     document.getElementById("refractInput").value = 0;
     document.getElementById("blurInput").value = 0;
@@ -1092,352 +1110,394 @@ function buildDefaultPrismGlassSvg(sizeGroup) {
 }
 
 /* ============================================================================
- * 1. 基于壁纸区域真实亮度的自适应光学玻璃配色
+ * 1. 基于壁纸区域真实亮度的无卡片排版配色与蚀刻玻璃细线参数
  * ========================================================================== */
 
 function createGlassPalette(tint, wallLuma) {
   const isBright = wallLuma === "bright";
+  const showLines = tint !== "pure";
+  const showVeil = tint === "tint";
 
-  if (tint === "frameless") {
-    return {
-      frameless: true,
-      cardFill: null,
-      pillFill: null,
-      ink: isBright ? "#0B1324" : "#FFFFFF",
-      sub: isBright ? "#0F172AD6" : "#FFFFFFDB",
-      muted: isBright ? "#0F172A94" : "#FFFFFF9E",
-      cyan: isBright ? "#0369A1" : "#5CE1E6",
-      blue: isBright ? "#1D4ED8" : "#7DD3FC",
-      good: isBright ? "#047857" : "#34D399",
-      warn: isBright ? "#B45309" : "#FBBF24",
-      bad: isBright ? "#BE123C" : "#FB7185"
-    };
-  }
-
-  if (tint === "aurora") {
-    return {
-      frameless: false,
-      cardFill: isBright ? "#E6F7FF5E" : "#38BDF824",
-      pillFill: isBright ? "#F3E8FF52" : "#A78BFA22",
-      ink: isBright ? "#0B1324" : "#FFFFFF",
-      sub: isBright ? "#0F172ACC" : "#FFFFFFD6",
-      muted: isBright ? "#0F172A8C" : "#FFFFFF99",
-      cyan: isBright ? "#0284C7" : "#5CE1E6",
-      blue: isBright ? "#4F46E5" : "#C4B5FD",
-      good: isBright ? "#059669" : "#34D399",
-      warn: isBright ? "#D97706" : "#FBBF24",
-      bad: isBright ? "#E11D48" : "#FB7185"
-    };
-  }
-
-  // 默认 crystal：超薄高透微浮雕玻璃层，让底层液态折射壁纸完整透出
   return {
-    frameless: false,
-    cardFill: isBright ? "#FFFFFF5C" : "#FFFFFF1C",
-    pillFill: isBright ? "#FFFFFF4A" : "#FFFFFF18",
+    mode: tint,
+    isBright,
+    showLines,
+    showVeil,
+    // 仅在 tint 模式启用极轻通透漫反射底光（无任何局部卡片框）
+    veilGradient: showVeil
+      ? {
+          type: "linear",
+          colors: isBright ? ["#FFFFFF38", "#FFFFFF14"] : ["#09111F24", "#09111F42"],
+          startPoint: { x: 0, y: 0 },
+          endPoint: { x: 1, y: 1 }
+        }
+      : null,
+    // 0.5pt 蚀刻玻璃极细分区线颜色与峰值不透明度
+    lineHex: isBright ? "#0F172A" : "#FFFFFF",
+    linePeak: isBright ? 0.24 : 0.34,
     ink: isBright ? "#0B1324" : "#FFFFFF",
-    sub: isBright ? "#0F172ACC" : "#FFFFFFD6",
-    muted: isBright ? "#0F172A8A" : "#FFFFFF96",
-    cyan: isBright ? "#0284C7" : "#38BDF8",
-    blue: isBright ? "#2563EB" : "#60A5FA",
-    good: isBright ? "#059669" : "#34D399",
-    warn: isBright ? "#D97706" : "#FBBF24",
-    bad: isBright ? "#E11D48" : "#FB7185"
+    sub: isBright ? "#0F172AD9" : "#FFFFFFDC",
+    muted: isBright ? "#0F172A90" : "#FFFFFF96",
+    faint: isBright ? "#0F172A66" : "#FFFFFF66",
+    cyan: isBright ? "#0284C7" : "#5CE1E6",
+    blue: isBright ? "#2563EB" : "#7DD3FC",
+    good: isBright ? "#047857" : "#34D399",
+    warn: isBright ? "#B45309" : "#FBBF24",
+    bad: isBright ? "#BE123C" : "#FB7185"
   };
 }
 
 /* ============================================================================
- * 2. 主屏幕小/中/大尺寸液态玻璃布局
+ * 2. 主屏幕小/中/大尺寸无卡片液态玻璃布局（以文字为主 + 极细玻璃线分区）
  * ========================================================================== */
 
 function renderSmall(m, G) {
-  const ringUri = buildRingSvgUri(m.score);
-
-  return {
-    type: "widget",
-    backgroundImage: m.bgImageUri,
-    padding: 12,
-    gap: 7,
-    url: m.tapUrl,
-    refreshAfter: m.refreshAfter,
-    children: [
-      row([
-        glassPill(G, [
-          symbol(m.local.icon, 11, G.cyan),
-          txt(
-            m.hasWallpaper ? m.local.shortLabel : "点此设透明",
-            10.5,
-            m.hasWallpaper ? G.ink : G.cyan,
-            "semibold",
-            { minScale: 0.72 }
-          )
-        ]),
+  const ringUri = buildRingSvgUri(m.score, G.isBright);
+  const content = [
+    row(
+      [
+        symbol(m.local.icon, 11, G.cyan),
+        txt(
+          m.hasWallpaper ? m.local.shortLabel : "点此设透明",
+          11,
+          m.hasWallpaper ? G.sub : G.cyan,
+          "semibold",
+          { minScale: 0.72 }
+        ),
         spacer(),
-        { type: "image", src: ringUri, width: 26, height: 26 }
-      ]),
+        { type: "image", src: ringUri, width: 22, height: 22 }
+      ],
+      { gap: 5 }
+    ),
 
-      spacer(),
+    spacer(),
+    hairlineH(G, 122),
+    spacer(),
 
-      glassCard(
-        G,
-        [
-          row([
-            txt(`${m.proxy.flag} ${m.proxy.regionName}`, 14, G.ink, "bold", { minScale: 0.72 }),
+    col(
+      [
+        row([
+          txt(`${m.proxy.flag} ${m.proxy.regionName}`, 16, G.ink, "bold", { minScale: 0.7 }),
+          spacer(),
+          m.proxy.colo ? txt(m.proxy.colo, 10, G.cyan, "bold") : null
+        ]),
+        row([
+          txt(m.proxy.ip, 11.5, G.sub, "semibold", { minScale: m.proxy.ip.length > 20 ? 0.44 : 0.65 }),
+          spacer()
+        ]),
+        row([
+          txt([m.proxy.asn, m.proxy.org].filter(Boolean).join(" · ") || m.policyLabel, 10, G.muted, "medium", {
+            minScale: 0.72
+          }),
+          spacer()
+        ])
+      ],
+      { gap: 3 }
+    ),
+
+    spacer(),
+    hairlineH(G, 122),
+    spacer(),
+
+    row(
+      [
+        row(
+          [
+            txt("直连", 10, G.muted, "medium"),
             spacer(),
-            m.proxy.colo ? txt(m.proxy.colo, 10, G.cyan, "bold") : null
-          ]),
-          row([txt(m.proxy.ip, 11.5, G.sub, "semibold", { minScale: m.proxy.ip.length > 20 ? 0.45 : 0.65 }), spacer()]),
-          row([
-            txt([m.proxy.asn, m.proxy.org].filter(Boolean).join(" · ") || m.policyLabel, 10, G.muted, "medium", {
-              minScale: 0.72
-            }),
-            spacer()
-          ])
-        ],
-        { padding: [8, 10], gap: 3, borderRadius: 14 }
-      ),
+            txt(fmtMs(m.direct.ms), 11, msColor(G, m.direct.ms), "bold", { minScale: 0.78 })
+          ],
+          { flex: 1, gap: 3 }
+        ),
+        hairlineV(G, 16),
+        row(
+          [
+            txt("代理", 10, G.muted, "medium"),
+            spacer(),
+            txt(fmtMs(m.proxy.ms), 11, msColor(G, m.proxy.ms), "bold", { minScale: 0.78 })
+          ],
+          { flex: 1, gap: 3 }
+        )
+      ],
+      { gap: 8 }
+    )
+  ];
 
-      spacer(),
-
-      row(
-        [
-          latencyPill(G, "直连", m.direct.ms),
-          latencyPill(G, "代理", m.proxy.ms)
-        ],
-        { gap: 6 }
-      )
-    ]
-  };
+  return wrapGlassWidget(m, G, content, { padding: [13, 14], gap: 4 });
 }
 
 function renderMedium(m, G) {
-  const ringUri = buildRingSvgUri(m.score);
-  const waveUri = buildWaveSvgUri(m.histProxy, m.histDirect, 136, 36);
+  const ringUri = buildRingSvgUri(m.score, G.isBright);
+  const waveUri = buildWaveSvgUri(m.histProxy, m.histDirect, 132, 34, G.isBright);
 
-  return {
-    type: "widget",
-    backgroundImage: m.bgImageUri,
-    padding: 12,
-    gap: 8,
-    url: m.tapUrl,
-    refreshAfter: m.refreshAfter,
-    children: [
-      row(
-        [
-          glassPill(G, [
-            symbol(m.local.icon, 11, G.cyan),
-            txt(m.local.label, 11, G.ink, "semibold", { minScale: 0.75 })
-          ]),
-          !m.hasWallpaper
-            ? glassPill(
-                G,
-                [
-                  symbol("sparkles", 10, G.cyan),
-                  txt("点此绑定壁纸开启真透明", 10, G.ink, "semibold", { minScale: 0.75 })
-                ],
-                { padding: [3, 8], url: m.studioUrl }
-              )
-            : m.local.hasIpv6
-            ? glassPill(G, [txt("IPv6", 10, G.good, "bold")], { padding: [3, 7] })
-            : null,
-          spacer(),
-          glassPill(
-            G,
-            [
-              symbol("slider.horizontal.3", 10, G.muted),
-              txt(m.timeText, 10, G.muted, "medium")
-            ],
-            { padding: [3, 7], url: m.studioUrl }
-          )
-        ],
-        { gap: 6 }
-      ),
+  const content = [
+    // 顶部极简状态文字行（无任何胶囊框）
+    row(
+      [
+        symbol(m.local.icon, 11, G.cyan),
+        txt(m.local.label, 11.5, G.ink, "semibold", { minScale: 0.78 }),
+        !m.hasWallpaper
+          ? row(
+              [
+                txt("·", 11, G.faint, "bold"),
+                symbol("sparkles", 10, G.cyan),
+                txt("点此绑定透明壁纸", 10.5, G.cyan, "semibold", { minScale: 0.78 })
+              ],
+              { gap: 4, url: m.studioUrl }
+            )
+          : m.local.hasIpv6
+          ? row([txt("·", 11, G.faint, "bold"), txt("IPv6", 10.5, G.good, "semibold")], { gap: 4 })
+          : null,
+        spacer(),
+        row(
+          [
+            symbol("slider.horizontal.3", 10, G.muted),
+            txt(m.timeText, 10.5, G.muted, "medium")
+          ],
+          { gap: 4, url: m.studioUrl }
+        )
+      ],
+      { gap: 5 }
+    ),
 
-      spacer(),
+    // 顶部与主体之间的 0.5pt 蚀刻玻璃极细横线
+    spacer(),
+    hairlineH(G, 294),
+    spacer(),
 
-      row(
-        [
-          glassCard(
-            G,
-            [
-              row([
-                txt(`${m.proxy.flag} ${m.proxy.regionName}`, 14, G.ink, "bold", { minScale: 0.72 }),
-                spacer(),
-                { type: "image", src: ringUri, width: 26, height: 26 }
-              ]),
-              row([txt(m.proxy.ip, 12, G.sub, "bold", { minScale: m.proxy.ip.length > 20 ? 0.48 : 0.65 }), spacer()]),
+    // 主体左右两栏文字排版，中间仅用一条极细竖线轻盈分隔
+    row(
+      [
+        // 左栏：出口国家 / 评分 / IP / ASN & PoP
+        col(
+          [
+            row([
+              txt(`${m.proxy.flag} ${m.proxy.regionName}`, 16, G.ink, "bold", { minScale: 0.72 }),
               spacer(),
-              row([
-                txt([m.proxy.asn, m.proxy.org].filter(Boolean).join(" · "), 10, G.muted, "medium", {
-                  minScale: 0.7
-                }),
-                spacer(),
-                m.proxy.colo ? txt(m.proxy.colo, 10, G.cyan, "bold") : null
-              ])
-            ],
-            { flex: 1, height: 96, padding: [9, 10], gap: 4, borderRadius: 15 }
-          ),
-
-          glassCard(
-            G,
-            [
-              row([
-                txt(m.policyLabel, 11, G.sub, "semibold", { minScale: 0.75 }),
-                spacer(),
-                txt(fmtMs(m.proxy.ms), 11, msColor(G, m.proxy.ms), "bold")
-              ]),
-              row([
-                spacer(),
-                { type: "image", src: waveUri, width: 136, height: 36, resizeMode: "contain" },
-                spacer()
-              ]),
+              { type: "image", src: ringUri, width: 24, height: 24 }
+            ]),
+            row([
+              txt(m.proxy.ip, 12, G.sub, "semibold", { minScale: m.proxy.ip.length > 20 ? 0.48 : 0.68 }),
+              spacer()
+            ]),
+            spacer(),
+            row([
+              txt([m.proxy.asn, m.proxy.org].filter(Boolean).join(" · "), 10.5, G.muted, "medium", {
+                minScale: 0.72
+              }),
               spacer(),
-              row([
-                txt(`直连 ${fmtMs(m.direct.ms)}`, 10, msColor(G, m.direct.ms), "semibold", { minScale: 0.75 }),
-                spacer(),
-                txt(`媒体 ${fmtMs(m.services[2].ms)}`, 10, msColor(G, m.services[2].ms), "semibold", { minScale: 0.75 })
-              ])
-            ],
-            { flex: 1, height: 96, padding: [9, 10], gap: 3, borderRadius: 15 }
-          )
-        ],
-        { gap: 8, height: 96 }
-      )
-    ]
-  };
+              m.proxy.colo ? txt(m.proxy.colo, 10.5, G.cyan, "bold") : null
+            ])
+          ],
+          { flex: 1, height: 90, gap: 4 }
+        ),
+
+        // 0.5pt 极细渐隐竖向分区线
+        hairlineV(G, 80),
+
+        // 右栏：策略组 / 实时延迟 / 纤细曲线 / 直连与媒体延迟
+        col(
+          [
+            row([
+              txt(m.policyLabel, 11.5, G.sub, "semibold", { minScale: 0.75 }),
+              spacer(),
+              txt(fmtMs(m.proxy.ms), 13.5, msColor(G, m.proxy.ms), "bold")
+            ]),
+            row([
+              spacer(),
+              { type: "image", src: waveUri, width: 132, height: 34, resizeMode: "contain" },
+              spacer()
+            ]),
+            spacer(),
+            row([
+              txt(`直连 ${fmtMs(m.direct.ms)}`, 10.5, msColor(G, m.direct.ms), "semibold", { minScale: 0.78 }),
+              spacer(),
+              txt(`媒体 ${fmtMs(m.services[2].ms)}`, 10.5, msColor(G, m.services[2].ms), "semibold", { minScale: 0.78 })
+            ])
+          ],
+          { flex: 1, height: 90, gap: 4 }
+        )
+      ],
+      { gap: 12, height: 90 }
+    )
+  ];
+
+  return wrapGlassWidget(m, G, content, { padding: [13, 15], gap: 5 });
 }
 
 function renderLarge(m, G, isXL) {
-  const waveW = isXL ? 500 : 282;
-  const ringUri = buildRingSvgUri(m.score);
-  const waveUri = buildWaveSvgUri(m.histProxy, m.histDirect, waveW, 56);
+  const lineW = isXL ? 500 : 294;
+  const ringUri = buildRingSvgUri(m.score, G.isBright);
+  const waveUri = buildWaveSvgUri(m.histProxy, m.histDirect, lineW, 56, G.isBright);
 
-  return {
-    type: "widget",
-    backgroundImage: m.bgImageUri,
-    padding: 14,
-    gap: 9,
-    url: m.tapUrl,
-    refreshAfter: m.refreshAfter,
-    children: [
-      row(
-        [
-          glassPill(G, [
-            symbol("drop.halffull", 12, G.cyan),
-            txt(m.title, 12, G.ink, "bold")
-          ]),
-          !m.hasWallpaper
-            ? glassPill(
-                G,
-                [
-                  symbol("sparkles", 11, G.cyan),
-                  txt("点此上传桌面截图 · 开启彩色桌面透明", 10.5, G.ink, "semibold", { minScale: 0.75 })
-                ],
-                { url: m.studioUrl }
-              )
-            : glassPill(G, [
-                symbol(m.local.icon, 11, G.good),
-                txt(m.local.label, 11, G.sub, "medium", { minScale: 0.75 })
-              ]),
-          spacer(),
-          glassPill(
-            G,
-            [
-              symbol("slider.horizontal.3", 10, G.muted),
-              txt(m.timeText, 10.5, G.muted, "medium")
-            ],
-            { padding: [4, 8], url: m.studioUrl }
-          )
-        ],
-        { gap: 6 }
-      ),
-
-      row(
-        [
-          glassCard(
-            G,
-            [
-              row([
-                symbol("network", 12, G.blue),
-                spacer(4),
-                txt("本地与直连", 12, G.sub, "semibold"),
-                spacer(),
-                txt(fmtMs(m.direct.ms), 11, msColor(G, m.direct.ms), "bold")
-              ]),
-              row([txt(`${m.direct.flag} ${m.direct.ip}`, 13, G.ink, "bold", { minScale: 0.68 }), spacer()]),
-              spacer(),
-              kvLine(G, "内网 IP", m.local.ipv4),
-              kvLine(G, "协议栈", `${m.local.hasIpv6 ? "IPv4/v6" : "IPv4"} · ${m.local.primaryDns}`)
-            ],
-            { flex: 1, height: 104, padding: [10, 11], gap: 4, borderRadius: 16 }
-          ),
-
-          glassCard(
-            G,
-            [
-              row([
-                txt(`${m.proxy.flag} ${m.proxy.regionName}`, 13, G.ink, "bold", { minScale: 0.72 }),
-                spacer(),
-                { type: "image", src: ringUri, width: 24, height: 24 }
-              ]),
-              row([txt(m.proxy.ip, 13, G.ink, "bold", { minScale: m.proxy.ip.length > 20 ? 0.48 : 0.68 }), spacer()]),
-              spacer(),
-              kvLine(G, "运营商", [m.proxy.asn, m.proxy.org].filter(Boolean).join(" ") || "--"),
-              kvLine(G, "边缘点", [m.proxy.colo || "Auto", fmtMs(m.proxy.ms)].join(" · "))
-            ],
-            { flex: 1, height: 104, padding: [10, 11], gap: 4, borderRadius: 16 }
-          )
-        ],
-        { gap: 9, height: 104 }
-      ),
-
-      spacer(),
-
-      glassCard(
-        G,
+  const serviceColumns = [];
+  m.services.forEach((svc, idx) => {
+    if (idx > 0) serviceColumns.push(hairlineV(G, 36));
+    serviceColumns.push(
+      col(
         [
           row(
             [
-              symbol("waveform.path.ecg", 12, G.cyan),
-              txt(`链路脉搏 · ${m.policyLabel}`, 12, G.ink, "semibold"),
-              spacer(),
-              txt("● 代理", 10, "#38BDF8", "semibold"),
-              spacer(6),
-              txt("● 直连", 10, "#34D399", "semibold")
+              symbol(svc.icon, 11, msColor(G, svc.ms)),
+              txt(svc.label, 11, G.muted, "medium")
             ],
-            { gap: 5 }
+            { gap: 4 }
           ),
-          row([
-            spacer(),
-            { type: "image", src: waveUri, width: waveW, height: 56, resizeMode: "contain" },
-            spacer()
-          ])
+          row([txt(fmtMs(svc.ms), 13.5, msColor(G, svc.ms), "bold", { minScale: 0.78 }), spacer()])
         ],
-        { padding: [10, 12], gap: 6, borderRadius: 16 }
-      ),
-
-      spacer(),
-
-      row(
-        m.services.map((svc) =>
-          glassCard(
-            G,
-            [
-              row([
-                symbol(svc.icon, 12, msColor(G, svc.ms)),
-                spacer(),
-                txt(svc.ok ? "●" : "○", 9, msColor(G, svc.ms), "bold")
-              ]),
-              row([txt(svc.label, 11, G.sub, "semibold"), spacer()]),
-              row([txt(fmtMs(svc.ms), 11, G.ink, "bold", { minScale: 0.75 }), spacer()])
-            ],
-            { flex: 1, height: 64, padding: [8, 9], gap: 3, borderRadius: 14 }
-          )
-        ),
-        { gap: 7, height: 64 }
+        { flex: 1, gap: 5 }
       )
-    ]
+    );
+  });
+
+  const content = [
+    // 顶部标题与状态行
+    row(
+      [
+        symbol("drop.halffull", 12, G.cyan),
+        txt(m.title, 13, G.ink, "bold"),
+        txt("·", 12, G.faint, "bold"),
+        !m.hasWallpaper
+          ? row(
+              [
+                symbol("sparkles", 11, G.cyan),
+                txt("点此绑定透明壁纸", 11, G.cyan, "semibold", { minScale: 0.78 })
+              ],
+              { gap: 4, url: m.studioUrl }
+            )
+          : row(
+              [
+                symbol(m.local.icon, 11, G.good),
+                txt(m.local.label, 11.5, G.sub, "medium", { minScale: 0.78 })
+              ],
+              { gap: 4 }
+            ),
+        spacer(),
+        row(
+          [
+            symbol("slider.horizontal.3", 10, G.muted),
+            txt(m.timeText, 11, G.muted, "medium")
+          ],
+          { gap: 4, url: m.studioUrl }
+        )
+      ],
+      { gap: 5 }
+    ),
+
+    hairlineH(G, lineW),
+
+    // 上半区：本地直连 vs 全球出口（极细竖线分区，无卡片）
+    row(
+      [
+        col(
+          [
+            row([
+              symbol("network", 12, G.blue),
+              spacer(4),
+              txt("本地直连", 12, G.sub, "semibold"),
+              spacer(),
+              txt(fmtMs(m.direct.ms), 12, msColor(G, m.direct.ms), "bold")
+            ]),
+            row([txt(`${m.direct.flag} ${m.direct.ip}`, 13.5, G.ink, "bold", { minScale: 0.65 }), spacer()]),
+            spacer(),
+            kvLine(G, "内网 IP", m.local.ipv4),
+            kvLine(G, "协议栈", `${m.local.hasIpv6 ? "IPv4/v6" : "IPv4"} · ${m.local.primaryDns}`)
+          ],
+          { flex: 1, height: 94, gap: 4 }
+        ),
+
+        hairlineV(G, 84),
+
+        col(
+          [
+            row([
+              txt(`${m.proxy.flag} ${m.proxy.regionName}`, 14.5, G.ink, "bold", { minScale: 0.72 }),
+              spacer(),
+              { type: "image", src: ringUri, width: 24, height: 24 }
+            ]),
+            row([
+              txt(m.proxy.ip, 12.5, G.sub, "semibold", { minScale: m.proxy.ip.length > 20 ? 0.48 : 0.68 }),
+              spacer()
+            ]),
+            spacer(),
+            kvLine(G, "运营商", [m.proxy.asn, m.proxy.org].filter(Boolean).join(" ") || "--"),
+            kvLine(G, "边缘点", [m.proxy.colo || "Auto", fmtMs(m.proxy.ms)].join(" · "))
+          ],
+          { flex: 1, height: 94, gap: 4 }
+        )
+      ],
+      { gap: 12, height: 94 }
+    ),
+
+    spacer(),
+    hairlineH(G, lineW),
+    spacer(),
+
+    // 中区：链路脉搏文字标题 + 纤细延迟曲线
+    col(
+      [
+        row(
+          [
+            symbol("waveform.path.ecg", 12, G.cyan),
+            txt(`链路脉搏 · ${m.policyLabel}`, 12, G.ink, "semibold"),
+            spacer(),
+            txt("● 代理", 10, G.cyan, "semibold"),
+            spacer(8),
+            txt("● 直连", 10, G.good, "semibold")
+          ],
+          { gap: 5 }
+        ),
+        row([
+          spacer(),
+          { type: "image", src: waveUri, width: lineW, height: 56, resizeMode: "contain" },
+          spacer()
+        ])
+      ],
+      { gap: 6 }
+    ),
+
+    spacer(),
+    hairlineH(G, lineW),
+    spacer(),
+
+    // 底部 4 列探测数据（仅以极细竖线分隔）
+    row(serviceColumns, { gap: 10, height: 40 })
+  ];
+
+  return wrapGlassWidget(m, G, content, { padding: [14, 15], gap: 6 });
+}
+
+function wrapGlassWidget(m, G, children, opts = {}) {
+  const widget = {
+    type: "widget",
+    backgroundImage: m.bgImageUri,
+    padding: opts.padding || 14,
+    gap: opts.gap !== undefined ? opts.gap : 8,
+    url: m.tapUrl,
+    refreshAfter: m.refreshAfter,
+    children: children.filter(Boolean)
   };
+  if (G.showVeil && G.veilGradient) {
+    return {
+      type: "widget",
+      backgroundImage: m.bgImageUri,
+      padding: 0,
+      url: m.tapUrl,
+      refreshAfter: m.refreshAfter,
+      children: [
+        {
+          type: "stack",
+          direction: "column",
+          flex: 1,
+          padding: opts.padding || 14,
+          gap: opts.gap !== undefined ? opts.gap : 8,
+          backgroundGradient: G.veilGradient,
+          children: children.filter(Boolean)
+        }
+      ]
+    };
+  }
+  return widget;
 }
 
 /* ============================================================================
@@ -1485,33 +1545,28 @@ function renderRectangular(m) {
 }
 
 function renderEmergencyFallback(ctx, err) {
-  const G = createGlassPalette("crystal", "dark");
+  const G = createGlassPalette("hairline", "dark");
   const msg = shortenOrg(String((err && err.message) || err || "正在初始化"));
   return {
     type: "widget",
     backgroundImage: buildDefaultPrismGlassSvg("medium"),
-    padding: 14,
-    gap: 6,
+    padding: 15,
+    gap: 8,
     url: STUDIO_URL,
     refreshAfter: new Date(Date.now() + 5 * 60000).toISOString(),
     children: [
-      row([symbol("drop.halffull", 14, G.cyan), spacer(5), txt("Aura Glass", 14, G.ink, "bold"), spacer()]),
+      row([symbol("drop.halffull", 13, G.cyan), spacer(5), txt("Aura Glass", 14, G.ink, "bold"), spacer()]),
+      hairlineH(G, 300),
       spacer(),
-      glassCard(
-        G,
-        [
-          row([txt("点此打开液态玻璃壁纸设置", 13, G.ink, "semibold"), spacer()]),
-          row([txt(`状态：${msg}`, 11, G.sub, "regular", { maxLines: 2 }), spacer()])
-        ],
-        { padding: [10, 12], gap: 4, borderRadius: 14 }
-      ),
+      row([txt("点此打开液态玻璃壁纸设置", 13, G.ink, "semibold"), spacer()]),
+      row([txt(`状态：${msg}`, 11, G.sub, "regular", { maxLines: 2 }), spacer()]),
       spacer()
     ]
   };
 }
 
 /* ============================================================================
- * 4. DSL 原语与矢量图形生成器
+ * 4. DSL 原语与 0.5pt 蚀刻玻璃线条 / 矢量图形生成器
  * ========================================================================== */
 
 function txt(text, size, color, weight = "regular", extra = {}) {
@@ -1547,78 +1602,76 @@ function row(children, extra = {}) {
   };
 }
 
+function col(children, extra = {}) {
+  return {
+    type: "stack",
+    direction: "column",
+    alignItems: "start",
+    children: children.filter(Boolean),
+    ...extra
+  };
+}
+
 function spacer(length) {
   return typeof length === "number" ? { type: "spacer", length } : { type: "spacer" };
 }
 
-function solidTranslucentGradient(color) {
-  return {
-    type: "linear",
-    colors: [color, color],
-    startPoint: { x: 0, y: 0 },
-    endPoint: { x: 0, y: 1 }
-  };
+// 0.47pt (3x 屏 1.4px) 蚀刻玻璃极细横线，两端丝滑渐隐，整数 pt 容器确保全版本 Egern 零解码异常
+function hairlineH(G, widthPt) {
+  if (!G.showLines) return null;
+  const w = Math.max(40, Math.round(widthPt));
+  const uri = buildHairlineSvgUri("h", w, G.lineHex, G.linePeak);
+  return row([spacer(), { type: "image", src: uri, width: w, height: 1, resizeMode: "contain" }, spacer()], {
+    height: 1
+  });
 }
 
-function glassCard(G, children, opts = {}) {
-  const node = {
-    type: "stack",
-    direction: "column",
-    alignItems: "start",
-    padding: opts.padding || [10, 10],
-    gap: opts.gap !== undefined ? opts.gap : 4,
-    borderRadius: typeof opts.borderRadius === "number" ? opts.borderRadius : 16,
-    children: children.filter(Boolean)
-  };
-  if (!G.frameless && G.cardFill) {
-    node.backgroundGradient = solidTranslucentGradient(G.cardFill);
-    node.borderWidth = 1;
-    node.borderColor = "#FFFFFF36";
+// 0.47pt (3x 屏 1.4px) 蚀刻玻璃极细竖线，上下两端丝滑渐隐
+function hairlineV(G, heightPt) {
+  if (!G.showLines) return null;
+  const h = Math.max(12, Math.round(heightPt));
+  const uri = buildHairlineSvgUri("v", h, G.lineHex, G.linePeak);
+  return { type: "image", src: uri, width: 1, height: h, resizeMode: "contain" };
+}
+
+function buildHairlineSvgUri(axis, lenPt, colorHex, peakAlpha) {
+  const mid = Number(peakAlpha || 0.34).toFixed(2);
+  const edge = (Number(peakAlpha || 0.34) * 0.62).toFixed(2);
+  if (axis === "h") {
+    const pw = lenPt * 3;
+    const svg =
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${pw}" height="3" viewBox="0 0 ${pw} 3">` +
+      `<defs><linearGradient id="hl" x1="0%" y1="0%" x2="100%" y2="0%">` +
+      `<stop offset="0%" stop-color="${colorHex}" stop-opacity="0"/>` +
+      `<stop offset="10%" stop-color="${colorHex}" stop-opacity="${edge}"/>` +
+      `<stop offset="50%" stop-color="${colorHex}" stop-opacity="${mid}"/>` +
+      `<stop offset="90%" stop-color="${colorHex}" stop-opacity="${edge}"/>` +
+      `<stop offset="100%" stop-color="${colorHex}" stop-opacity="0"/>` +
+      `</linearGradient></defs>` +
+      `<rect x="0" y="0.8" width="${pw}" height="1.4" fill="url(#hl)"/>` +
+      `</svg>`;
+    return encodeSvgDataUri(svg);
   }
-  if (opts.flex !== undefined) node.flex = opts.flex;
-  if (opts.height !== undefined) node.height = opts.height;
-  if (opts.url) node.url = opts.url;
-  return node;
-}
-
-function glassPill(G, children, opts = {}) {
-  const node = {
-    type: "stack",
-    direction: "row",
-    alignItems: "center",
-    padding: opts.padding || [4, 9],
-    gap: opts.gap !== undefined ? opts.gap : 5,
-    borderRadius: typeof opts.borderRadius === "number" ? opts.borderRadius : 99,
-    children: children.filter(Boolean)
-  };
-  if (!G.frameless && G.pillFill) {
-    node.backgroundGradient = solidTranslucentGradient(G.pillFill);
-    node.borderWidth = 1;
-    node.borderColor = "#FFFFFF30";
-  }
-  if (opts.flex !== undefined) node.flex = opts.flex;
-  if (opts.height !== undefined) node.height = opts.height;
-  if (opts.url) node.url = opts.url;
-  return node;
-}
-
-function latencyPill(G, label, ms) {
-  return glassPill(
-    G,
-    [
-      txt(label, 10, G.sub, "medium"),
-      spacer(),
-      txt(fmtMs(ms), 10, msColor(G, ms), "bold")
-    ],
-    { flex: 1, height: 24, padding: [4, 8], borderRadius: 11 }
-  );
+  const ph = lenPt * 3;
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="3" height="${ph}" viewBox="0 0 3 ${ph}">` +
+    `<defs><linearGradient id="vl" x1="0%" y1="0%" x2="0%" y2="100%">` +
+    `<stop offset="0%" stop-color="${colorHex}" stop-opacity="0"/>` +
+    `<stop offset="14%" stop-color="${colorHex}" stop-opacity="${edge}"/>` +
+    `<stop offset="50%" stop-color="${colorHex}" stop-opacity="${mid}"/>` +
+    `<stop offset="86%" stop-color="${colorHex}" stop-opacity="${edge}"/>` +
+    `<stop offset="100%" stop-color="${colorHex}" stop-opacity="0"/>` +
+    `</linearGradient></defs>` +
+    `<rect x="0.8" y="0" width="1.4" height="${ph}" fill="url(#vl)"/>` +
+    `</svg>`;
+  return encodeSvgDataUri(svg);
 }
 
 function kvLine(G, k, v) {
   return row([
     txt(k, 10, G.muted, "regular"),
     spacer(),
-    txt(v || "--", 10, G.sub, "medium", { minScale: 0.72 })
+    txt(v || "--", 10.5, G.sub, "medium", { minScale: 0.72 })
   ]);
 }
 
@@ -1626,26 +1679,29 @@ function encodeSvgDataUri(svg) {
   return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg).replace(/'/g, "%27");
 }
 
-function buildRingSvgUri(score) {
+function buildRingSvgUri(score, isBright) {
   const val = clampNum(score, 0, 100, 88);
-  const r = 16;
+  const r = 16.5;
   const c = 2 * Math.PI * r;
   const dash = ((val / 100) * c).toFixed(2);
   const rest = (c - (val / 100) * c).toFixed(2);
-  const color = val >= 80 ? "#34D399" : val >= 55 ? "#FBBF24" : "#FB7185";
+  const color = val >= 80 ? (isBright ? "#059669" : "#34D399") : val >= 55 ? (isBright ? "#D97706" : "#FBBF24") : (isBright ? "#E11D48" : "#FB7185");
+  const track = isBright ? "rgba(15,23,42,0.16)" : "rgba(255,255,255,0.22)";
+  const numFill = isBright ? "#0B1324" : "#FFFFFF";
 
+  // 内部 100% 透明无实色填底，仅留纤细光环与数字悬浮在液态玻璃上
   const svg =
     `<svg xmlns="http://www.w3.org/2000/svg" width="126" height="126" viewBox="0 0 42 42">` +
-    `<circle cx="21" cy="21" r="${r}" fill="rgba(15,23,42,0.18)" stroke="rgba(255,255,255,0.32)" stroke-width="3.4"/>` +
-    `<circle cx="21" cy="21" r="${r}" fill="none" stroke="${color}" stroke-width="3.4" stroke-linecap="round" ` +
+    `<circle cx="21" cy="21" r="${r}" fill="none" stroke="${track}" stroke-width="2.4"/>` +
+    `<circle cx="21" cy="21" r="${r}" fill="none" stroke="${color}" stroke-width="2.4" stroke-linecap="round" ` +
     `stroke-dasharray="${dash} ${rest}" transform="rotate(-90 21 21)"/>` +
-    `<text x="21" y="24.6" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,sans-serif" font-size="10.5" font-weight="700" fill="#FFFFFF">${val}</text>` +
+    `<text x="21" y="24.6" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,sans-serif" font-size="11" font-weight="700" fill="${numFill}">${val}</text>` +
     `</svg>`;
 
   return encodeSvgDataUri(svg);
 }
 
-function buildWaveSvgUri(proxyHist, directHist, W, H) {
+function buildWaveSvgUri(proxyHist, directHist, W, H, isBright) {
   const pArr = padHistory(proxyHist, 115);
   const dArr = padHistory(directHist, 36);
   const maxVal = Math.max(180, ...pArr, ...dArr) * 1.12;
@@ -1669,19 +1725,22 @@ function buildWaveSvgUri(proxyHist, directHist, W, H) {
   const last = pPts[pPts.length - 1];
   const first = pPts[0];
   const area = `${pPath} L ${last.x},${H - 2} L ${first.x},${H - 2} Z`;
+  const proxyStroke = isBright ? "#0284C7" : "#5CE1E6";
+  const directStroke = isBright ? "#059669" : "#34D399";
+  const dotFill = isBright ? "#0B1324" : "#FFFFFF";
 
   const svg =
     `<svg xmlns="http://www.w3.org/2000/svg" width="${W * 3}" height="${H * 3}" viewBox="0 0 ${W} ${H}">` +
     `<defs>` +
     `<linearGradient id="wg" x1="0" y1="0" x2="0" y2="1">` +
-    `<stop offset="0%" stop-color="#38BDF8" stop-opacity="0.34"/>` +
-    `<stop offset="100%" stop-color="#38BDF8" stop-opacity="0.0"/>` +
+    `<stop offset="0%" stop-color="${proxyStroke}" stop-opacity="0.24"/>` +
+    `<stop offset="100%" stop-color="${proxyStroke}" stop-opacity="0.0"/>` +
     `</linearGradient>` +
     `</defs>` +
     `<path d="${area}" fill="url(#wg)"/>` +
-    `<path d="${dPath}" fill="none" stroke="#34D399" stroke-opacity="0.88" stroke-width="1.6" stroke-linecap="round"/>` +
-    `<path d="${pPath}" fill="none" stroke="#38BDF8" stroke-width="2.1" stroke-linecap="round"/>` +
-    `<circle cx="${last.x}" cy="${last.y}" r="2.8" fill="#FFFFFF" stroke="#38BDF8" stroke-width="1.6"/>` +
+    `<path d="${dPath}" fill="none" stroke="${directStroke}" stroke-opacity="0.82" stroke-width="1.3" stroke-linecap="round"/>` +
+    `<path d="${pPath}" fill="none" stroke="${proxyStroke}" stroke-width="1.8" stroke-linecap="round"/>` +
+    `<circle cx="${last.x}" cy="${last.y}" r="2.5" fill="${dotFill}" stroke="${proxyStroke}" stroke-width="1.4"/>` +
     `</svg>`;
 
   return encodeSvgDataUri(svg);
@@ -1975,8 +2034,9 @@ function trunc(str, n) {
 
 function normalizeTint(val) {
   const v = cleanStr(val).toLowerCase();
-  if (v === "aurora" || v === "frameless") return v;
-  return "crystal";
+  if (v === "pure" || v === "frameless") return "pure";
+  if (v === "tint" || v === "aurora") return "tint";
+  return "hairline";
 }
 
 function cleanStr(v) {
