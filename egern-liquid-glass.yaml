@@ -58,13 +58,13 @@ scriptings:
   - http_request:
       name: "aura-liquid-glass-studio"
       match: "^http://(httpforever\\.com|example\\.com)/aura-glass"
-      script_url: "https://cdn.jsdelivr.net/gh/Suwuuu/egern-liquid-glass@3e942927ab2861a2d462e3bc2aa44b48b5a1eba1/egern-liquid-glass.js"
+      script_url: "https://cdn.jsdelivr.net/gh/Suwuuu/egern-liquid-glass@78a3b2ad9d774b031f4e1ed0a69c498cdf3f009e/egern-liquid-glass.js"
       body_required: true
       max_size: 8388608
       timeout: 30
   - generic:
       name: "aura-liquid-glass-script"
-      script_url: "https://cdn.jsdelivr.net/gh/Suwuuu/egern-liquid-glass@3e942927ab2861a2d462e3bc2aa44b48b5a1eba1/egern-liquid-glass.js"
+      script_url: "https://cdn.jsdelivr.net/gh/Suwuuu/egern-liquid-glass@78a3b2ad9d774b031f4e1ed0a69c498cdf3f009e/egern-liquid-glass.js"
       update_interval: 60
       timeout: 15
 
