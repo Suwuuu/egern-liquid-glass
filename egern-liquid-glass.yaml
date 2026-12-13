@@ -7,12 +7,12 @@ icon: "drop.halffull"
 env_schema:
   GLASS_TINT:
     name: "液态玻璃光学质感"
-    description: "crystal 纯净原色晶透（推荐） / aurora 极光棱镜色散 / obsidian 暗曜熏黑（适合高亮白底壁纸）"
+    description: "crystal 晶透微浮雕（默认） / frameless 无内框纯透明悬浮 / aurora 极光微折射"
     default_value: "crystal"
     options:
       - "crystal"
+      - "frameless"
       - "aurora"
-      - "obsidian"
   PROXY_POLICY:
     name: "代理探测策略组"
     description: "可选：指定全球出口探测使用的策略组名称（如 Proxy），留空则跟随 Egern 当前分流规则"
@@ -41,8 +41,8 @@ env_schema:
 scriptings:
   - generic:
       name: "aura-liquid-glass-script"
-      script_url: "https://cdn.jsdelivr.net/gh/Suwuuu/egern-liquid-glass@3897896822f17af998f5c41b171cfed8cd509397/egern-liquid-glass.js"
-      update_interval: 300
+      script_url: "https://cdn.jsdelivr.net/gh/Suwuuu/egern-liquid-glass@dde80b349d645f04a670c181cecd9f97360f10ca/egern-liquid-glass.js"
+      update_interval: 60
       timeout: 15
 
 widgets:
