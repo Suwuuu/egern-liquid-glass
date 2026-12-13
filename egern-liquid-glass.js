@@ -1,18 +1,17 @@
 /**
- * Aura Glass — iOS 26 / iOS 27 Native Liquid Glass Widget for Egern
+ * Aura Glass — iOS 26 / iOS 27 原生液态玻璃小组件 (Egern 专用真机兼容版)
  *
- * 原生液态玻璃实现原理：
- * 1. 根容器 (type: "widget") 使用完全透明色 "#00000000"，不设置任何不透明背景图或实色渐变，
- *    使 Egern 底层的 WidgetKit containerBackground 直接向 iOS 26/27 SpringBoard (ChronoKit)
- *    暴露透明画布，由系统硬件级着色器原生接管实时壁纸折射、边缘透镜畸变与环境高光。
- * 2. 内部所有悬浮舱体与胶囊均杜绝实色 (alpha = 1.0) 填充，全部采用自适应低透明度斜向高光渐变
- *    与 0.8pt 菲涅尔高光细描边，彻底避免 iOS 26/27「清透 (Clear) / 色调 (Tinted)」模式下实色块被系统泛白的问题。
+ * 针对真机灰屏/空白快照的稳定性保障：
+ * 1. 根容器使用真机验证的 "#00000000" 全透明底色，交由 iOS 26/27 ChronoKit 原生渲染液态玻璃折射；
+ * 2. 全面移除可能触发旧版 Egern JSONDecoder 类型不匹配的 borderRadius: "auto"、小数 borderWidth、
+ *    shadowOffset 以及带空格 rgba 渐变，统一使用纯数值圆角与标准 8 位 #RRGGBBAA 自适应半透明色；
+ * 3. 全局 1.9 秒硬超时保护 (Promise.race) + 顶层 try/catch 兜底，彻底杜绝 iOS WidgetKit 首屏快照超时灰屏。
  */
 
-const STORAGE_KEY = "aura_liquid_glass_telemetry_v1";
-const MAX_HISTORY_POINTS = 12;
+const STORAGE_KEY = "aura_liquid_glass_state_v2";
+const MAX_POINTS = 10;
 
-const REGION_NAMES_ZH = {
+const REGION_ZH = {
   CN: "中国大陆",
   HK: "中国香港",
   MO: "中国澳门",
@@ -33,973 +32,600 @@ const REGION_NAMES_ZH = {
 };
 
 export default async function (ctx) {
-  const env = (ctx && ctx.env) || {};
-  const family = (ctx && ctx.widgetFamily) || "systemMedium";
+  try {
+    return await buildAuraGlassWidget(ctx || {});
+  } catch (err) {
+    return renderEmergencyFallback(ctx || {}, err);
+  }
+}
 
-  const title = cleanText(env.WIDGET_TITLE) || "Aura Glass";
-  const glassTint = normalizeTint(env.GLASS_TINT);
-  const proxyPolicy = cleanText(env.PROXY_POLICY);
+async function buildAuraGlassWidget(ctx) {
+  const env = ctx.env || {};
+  const family = ctx.widgetFamily || "systemMedium";
+
+  const title = cleanStr(env.WIDGET_TITLE) || "Aura Glass";
+  const tint = normalizeTint(env.GLASS_TINT);
+  const proxyPolicy = cleanStr(env.PROXY_POLICY);
   const hideIp = String(env.HIDE_IP || "false").trim().toLowerCase() === "true";
-  const tapUrl = cleanText(env.TAP_URL) || "egern://";
-  const refreshMinutes = clampNumber(parseInt(env.REFRESH_MINUTES || "15", 10), 3, 180, 15);
+  const tapUrl = cleanStr(env.TAP_URL) || "egern://";
+  const refreshMinutes = clampNum(parseInt(env.REFRESH_MINUTES || "15", 10), 5, 180, 15);
 
-  const G = createLiquidGlassTokens(glassTint);
-  const localInfo = readDeviceLink(ctx ? ctx.device : null);
-  const cached = readStorageJSON(ctx, STORAGE_KEY) || { historyDirect: [], historyProxy: [] };
+  const G = createGlassPalette(tint);
+  const local = readLocalNetwork(ctx.device);
+  const cached = storageGet(ctx, STORAGE_KEY) || {};
 
-  // 并发探测：直连延迟、代理出口与延迟、核心服务连通性
-  const [directLatencyRes, proxyTraceRes, directIpRes, githubRes, aiRes, mediaRes] =
-    await Promise.all([
-      measureLatency(ctx, "http://connect.rom.miui.com/generate_204", {
+  // 所有网络探测统一包裹在 1900ms 全局硬截止时间内，确保绝不触发 iOS WidgetKit 快照超时灰屏
+  const probeBundle = await withDeadline(
+    Promise.all([
+      probeLatency(ctx, "http://connect.rom.miui.com/generate_204", {
         policy: "DIRECT",
-        timeout: 2600
+        timeout: 1400
       }),
-      fetchCloudflareTrace(ctx, proxyPolicy, 3200),
-      fetchDirectExitIp(ctx, 2800),
-      measureLatency(ctx, "https://www.gstatic.com/generate_204", {
+      probeExitInfo(ctx, proxyPolicy, 1700),
+      probeDirectIp(ctx, 1500),
+      probeLatency(ctx, "https://www.gstatic.com/generate_204", {
         policy: proxyPolicy || undefined,
-        timeout: 2800,
-        allowPolicyFallback: true
+        timeout: 1600,
+        fallbackNoPolicy: true
       }),
-      measureLatency(ctx, "https://chatgpt.com/favicon.ico", {
-        method: "HEAD",
+      probeLatency(ctx, "https://i.ytimg.com/generate_204", {
         policy: proxyPolicy || undefined,
-        timeout: 3000,
-        allowPolicyFallback: true
-      }),
-      measureLatency(ctx, "https://i.ytimg.com/generate_204", {
-        policy: proxyPolicy || undefined,
-        timeout: 2800,
-        allowPolicyFallback: true
+        timeout: 1600,
+        fallbackNoPolicy: true
       })
-    ]);
+    ]),
+    1950,
+    [
+      { ok: false, ms: 0 },
+      { ip: "", country: "", org: "", asn: "", colo: "", ms: 0 },
+      { ip: "", ms: 0 },
+      { ok: false, ms: 0 },
+      { ok: false, ms: 0 }
+    ]
+  );
 
-  // 解析代理/全球出口信息 + Egern 原生离线 ASN/Geo 查询
-  const proxyIp = proxyTraceRes.ip || cached.lastProxyIp || "";
-  const proxyGeo = lookupIpSafe(ctx, proxyIp);
-  const proxyCountry = (
-    (proxyGeo && proxyGeo.country) ||
-    proxyTraceRes.loc ||
-    cached.lastProxyCountry ||
+  const [directPing, proxyExit, directExit, globalPing, mediaPing] = probeBundle;
+
+  const proxyIp = proxyExit.ip || cached.proxyIp || "";
+  const geo = lookupIpSafe(ctx, proxyIp);
+  const countryCode = (
+    proxyExit.country ||
+    (geo && geo.country) ||
+    cached.countryCode ||
     ""
   ).toUpperCase();
-  const proxyOrg = shortenOrg(
-    (proxyGeo && proxyGeo.organization) || cached.lastProxyOrg || "Global Transit"
+  const asnText =
+    proxyExit.asn ||
+    (geo && geo.asn ? `AS${geo.asn}` : "") ||
+    cached.asnText ||
+    "";
+  const orgText = shortenOrg(
+    proxyExit.org || (geo && geo.organization) || cached.orgText || "Global Network"
   );
-  const proxyAsn =
-    proxyGeo && proxyGeo.asn
-      ? `AS${proxyGeo.asn}`
-      : cached.lastProxyAsn || "";
-  const proxyColo = proxyTraceRes.colo || cached.lastProxyColo || "";
-  const proxyHttpVer = formatHttpProtocol(proxyTraceRes.http);
-  const proxyMs = proxyTraceRes.latencyMs;
+  const coloText = proxyExit.colo || cached.coloText || "";
+  const proxyMs = proxyExit.ms || globalPing.ms || cached.proxyMs || 0;
 
-  // 解析直连出口信息
-  const directIp = directIpRes.ip || cached.lastDirectIp || localInfo.ipv4;
+  const directIp = directExit.ip || cached.directIp || local.ipv4;
   const directGeo = lookupIpSafe(ctx, directIp);
   const directCountry = ((directGeo && directGeo.country) || "CN").toUpperCase();
-  const directMs = directLatencyRes.ok ? directLatencyRes.ms : directIpRes.latencyMs;
+  const directMs = directPing.ok ? directPing.ms : directExit.ms || cached.directMs || 0;
 
-  // 更新 12 点滚动延迟历史，用于绘制液态贝塞尔波形图
-  const historyDirect = pushHistory(cached.historyDirect, directMs, MAX_HISTORY_POINTS);
-  const historyProxy = pushHistory(cached.historyProxy, proxyMs, MAX_HISTORY_POINTS);
+  const histProxy = pushSample(cached.histProxy, proxyMs, MAX_POINTS);
+  const histDirect = pushSample(cached.histDirect, directMs, MAX_POINTS);
 
-  writeStorageJSON(ctx, STORAGE_KEY, {
-    lastProxyIp: proxyIp,
-    lastProxyCountry: proxyCountry,
-    lastProxyOrg: proxyOrg,
-    lastProxyAsn: proxyAsn,
-    lastProxyColo: proxyColo,
-    lastDirectIp: directIp,
-    historyDirect,
-    historyProxy,
-    updatedAt: Date.now()
+  storageSet(ctx, STORAGE_KEY, {
+    proxyIp,
+    countryCode,
+    asnText,
+    orgText,
+    coloText,
+    proxyMs,
+    directIp,
+    directMs,
+    histProxy,
+    histDirect,
+    ts: Date.now()
   });
 
   const services = [
-    { id: "global", label: "Global", icon: "globe.americas.fill", ms: githubRes.ms, ok: githubRes.ok },
-    { id: "ai", label: "AI 引擎", icon: "sparkles", ms: aiRes.ms, ok: aiRes.ok },
-    { id: "media", label: "流媒体", icon: "play.tv.fill", ms: mediaRes.ms, ok: mediaRes.ok },
-    { id: "direct", label: "直连", icon: "bolt.horizontal.fill", ms: directMs, ok: directMs > 0 }
+    { label: "直连", icon: "bolt.horizontal.fill", ms: directMs, ok: directMs > 0 },
+    { label: "国际", icon: "globe.americas.fill", ms: globalPing.ms || proxyMs, ok: (globalPing.ms || proxyMs) > 0 },
+    { label: "媒体", icon: "play.tv.fill", ms: mediaPing.ms, ok: mediaPing.ok },
+    { label: "节点", icon: "network", ms: proxyMs, ok: proxyMs > 0 }
   ];
 
-  const qualityScore = computeLinkQualityScore({
-    directMs,
-    proxyMs,
-    services
-  });
+  const score = computeQualityScore(directMs, proxyMs, services);
 
-  const telemetry = {
+  const model = {
     title,
     tapUrl,
-    refreshAfter: new Date(Date.now() + refreshMinutes * 60 * 1000).toISOString(),
-    nowIso: new Date().toISOString(),
-    policyLabel: proxyPolicy || "智能路由",
-    local: localInfo,
+    refreshAfter: new Date(Date.now() + refreshMinutes * 60000).toISOString(),
+    timeText: formatClockNow(),
+    policyLabel: proxyPolicy || "智能分流",
+    local,
     direct: {
-      ip: formatDisplayIp(directIp, hideIp),
-      country: directCountry,
+      ip: maskIpIfNeeded(directIp || local.ipv4, hideIp),
       flag: countryToFlag(directCountry),
       ms: directMs
     },
     proxy: {
-      ip: formatDisplayIp(proxyIp || "未获取", hideIp),
-      country: proxyCountry || "--",
-      regionName: REGION_NAMES_ZH[proxyCountry] || proxyCountry || "未知区域",
-      flag: countryToFlag(proxyCountry),
-      org: proxyOrg,
-      asn: proxyAsn,
-      colo: proxyColo,
-      httpVer: proxyHttpVer,
+      ip: maskIpIfNeeded(proxyIp || "检测中", hideIp),
+      countryCode: countryCode || "--",
+      regionName: REGION_ZH[countryCode] || countryCode || "全球出口",
+      flag: countryToFlag(countryCode),
+      asn: asnText,
+      org: orgText,
+      colo: coloText,
       ms: proxyMs
     },
     services,
-    qualityScore,
-    historyDirect,
-    historyProxy
+    score,
+    histProxy,
+    histDirect
   };
 
-  // 锁定屏幕组件分支
-  if (family === "accessoryInline") {
-    return renderAccessoryInline(telemetry);
-  }
-  if (family === "accessoryCircular") {
-    return renderAccessoryCircular(telemetry, G);
-  }
-  if (family === "accessoryRectangular") {
-    return renderAccessoryRectangular(telemetry, G);
-  }
-
-  // 主屏幕原生液态玻璃尺寸分支
-  if (family === "systemSmall") {
-    return renderSmallGlass(telemetry, G);
-  }
+  if (family === "accessoryInline") return renderInline(model);
+  if (family === "accessoryCircular") return renderCircular(model);
+  if (family === "accessoryRectangular") return renderRectangular(model);
+  if (family === "systemSmall") return renderSmall(model, G);
   if (family === "systemLarge" || family === "systemExtraLarge") {
-    return renderLargeGlass(telemetry, G, family === "systemExtraLarge");
+    return renderLarge(model, G, family === "systemExtraLarge");
   }
-  return renderMediumGlass(telemetry, G);
+  return renderMedium(model, G);
 }
 
 /* ============================================================================
- * 1. iOS 26 / iOS 27 原生液态玻璃光学配色令牌 (Zero-Opaque Optical Tokens)
+ * 1. 真机验证 8 位 Hex 半透明液态玻璃配色 (兼容 iOS 26/27 Clear & Tinted 模式)
  * ========================================================================== */
 
-function createLiquidGlassTokens(tint) {
+function createGlassPalette(tint) {
   const dual = (light, dark) => ({ light, dark });
 
-  // 根容器保持绝对透明 (#00000000)，交由 iOS 26/27 ChronoKit 原生渲染实时液态玻璃折射
-  const rootTransparent = "#00000000";
-
   if (tint === "obsidian") {
-    // 暗曜熏黑液态玻璃：针对高亮度浅色壁纸增强对比度，同时保留穿透折射感
     return {
-      root: rootTransparent,
-      chamberGradient: {
-        type: "linear",
-        colors: [
-          dual("rgba(18, 24, 38, 0.30)", "rgba(255, 255, 255, 0.13)"),
-          dual("rgba(12, 17, 28, 0.18)", "rgba(255, 255, 255, 0.04)"),
-          dual("rgba(22, 30, 46, 0.25)", "rgba(255, 255, 255, 0.08)")
-        ],
-        stops: [0, 0.52, 1],
-        startPoint: { x: 0, y: 0 },
-        endPoint: { x: 1, y: 1 }
-      },
-      pillGradient: {
-        type: "linear",
-        colors: [
-          dual("rgba(18, 24, 38, 0.24)", "rgba(255, 255, 255, 0.11)"),
-          dual("rgba(12, 17, 28, 0.14)", "rgba(255, 255, 255, 0.05)")
-        ],
-        stops: [0, 1],
-        startPoint: { x: 0, y: 0 },
-        endPoint: { x: 1, y: 1 }
-      },
-      rimBorder: dual("rgba(255, 255, 255, 0.45)", "rgba(255, 255, 255, 0.22)"),
-      pillBorder: dual("rgba(255, 255, 255, 0.34)", "rgba(255, 255, 255, 0.15)"),
-      hairline: dual("rgba(255, 255, 255, 0.22)", "rgba(255, 255, 255, 0.12)"),
-      inkPrimary: "#FFFFFF",
-      inkSecondary: "rgba(255, 255, 255, 0.78)",
-      inkMuted: "rgba(255, 255, 255, 0.54)",
-      accentCyan: "#5CE1E6",
-      accentBlue: "#60A5FA",
+      rootBg: "#00000000",
+      cardBg: dual("#0F172A47", "#090E1A54"),
+      cardBorder: dual("#FFFFFF66", "#FFFFFF2E"),
+      pillBg: dual("#0F172A36", "#FFFFFF14"),
+      pillBorder: dual("#FFFFFF4D", "#FFFFFF24"),
+      ink: "#FFFFFF",
+      sub: "#FFFFFFC7",
+      muted: "#FFFFFF8A",
+      cyan: "#5CE1E6",
+      blue: "#60A5FA",
       good: "#34D399",
       warn: "#FBBF24",
-      bad: "#FB7185",
-      textShadow: "rgba(0, 0, 0, 0.26)"
+      bad: "#FB7185"
     };
   }
 
   if (tint === "aurora") {
-    // 极光色散液态玻璃：模拟曲面玻璃边缘的青紫棱镜色散光晕
     return {
-      root: rootTransparent,
-      chamberGradient: {
-        type: "linear",
-        colors: [
-          dual("rgba(224, 247, 255, 0.44)", "rgba(96, 215, 255, 0.15)"),
-          dual("rgba(255, 255, 255, 0.16)", "rgba(255, 255, 255, 0.04)"),
-          dual("rgba(238, 224, 255, 0.34)", "rgba(182, 138, 255, 0.12)")
-        ],
-        stops: [0, 0.5, 1],
-        startPoint: { x: 0, y: 0 },
-        endPoint: { x: 1, y: 1 }
-      },
-      pillGradient: {
-        type: "linear",
-        colors: [
-          dual("rgba(255, 255, 255, 0.36)", "rgba(140, 220, 255, 0.11)"),
-          dual("rgba(240, 232, 255, 0.20)", "rgba(182, 138, 255, 0.06)")
-        ],
-        stops: [0, 1],
-        startPoint: { x: 0, y: 0 },
-        endPoint: { x: 1, y: 1 }
-      },
-      rimBorder: dual("rgba(255, 255, 255, 0.72)", "rgba(180, 235, 255, 0.26)"),
-      pillBorder: dual("rgba(255, 255, 255, 0.56)", "rgba(185, 225, 255, 0.18)"),
-      hairline: dual("rgba(255, 255, 255, 0.42)", "rgba(255, 255, 255, 0.12)"),
-      inkPrimary: dual("#0A1224", "#FFFFFF"),
-      inkSecondary: dual("rgba(12, 22, 44, 0.74)", "rgba(255, 255, 255, 0.78)"),
-      inkMuted: dual("rgba(12, 22, 44, 0.50)", "rgba(255, 255, 255, 0.52)"),
-      accentCyan: dual("#0284C7", "#5CE1E6"),
-      accentBlue: dual("#4F46E5", "#A78BFA"),
+      rootBg: "#00000000",
+      cardBg: dual("#E6F7FF78", "#38BDF81F"),
+      cardBorder: dual("#FFFFFFB8", "#7DD3FC40"),
+      pillBg: dual("#F3E8FF66", "#A78BFA1C"),
+      pillBorder: dual("#FFFFFF99", "#C4B5FD30"),
+      ink: dual("#0B1324", "#FFFFFF"),
+      sub: dual("#0F172AC2", "#FFFFFFC7"),
+      muted: dual("#0F172A85", "#FFFFFF85"),
+      cyan: dual("#0284C7", "#5CE1E6"),
+      blue: dual("#4F46E5", "#A78BFA"),
       good: dual("#059669", "#34D399"),
       warn: dual("#D97706", "#FBBF24"),
-      bad: dual("#E11D48", "#FB7185"),
-      textShadow: "rgba(0, 0, 0, 0.14)"
+      bad: dual("#E11D48", "#FB7185")
     };
   }
 
-  // 默认 crystal（纯净原色晶透液态玻璃）：完全无色偏，最大化还原 iOS 26/27 原生玻璃光泽
+  // 默认 crystal：纯净无色偏晶透液态玻璃
   return {
-    root: rootTransparent,
-    chamberGradient: {
-      type: "linear",
-      colors: [
-        dual("rgba(255, 255, 255, 0.44)", "rgba(255, 255, 255, 0.14)"),
-        dual("rgba(255, 255, 255, 0.15)", "rgba(255, 255, 255, 0.04)"),
-        dual("rgba(255, 255, 255, 0.28)", "rgba(255, 255, 255, 0.09)")
-      ],
-      stops: [0, 0.52, 1],
-      startPoint: { x: 0, y: 0 },
-      endPoint: { x: 1, y: 1 }
-    },
-    pillGradient: {
-      type: "linear",
-      colors: [
-        dual("rgba(255, 255, 255, 0.34)", "rgba(255, 255, 255, 0.10)"),
-        dual("rgba(255, 255, 255, 0.18)", "rgba(255, 255, 255, 0.04)")
-      ],
-      stops: [0, 1],
-      startPoint: { x: 0, y: 0 },
-      endPoint: { x: 1, y: 1 }
-    },
-    rimBorder: dual("rgba(255, 255, 255, 0.68)", "rgba(255, 255, 255, 0.22)"),
-    pillBorder: dual("rgba(255, 255, 255, 0.52)", "rgba(255, 255, 255, 0.15)"),
-    hairline: dual("rgba(255, 255, 255, 0.40)", "rgba(255, 255, 255, 0.11)"),
-    inkPrimary: dual("#0B1324", "#FFFFFF"),
-    inkSecondary: dual("rgba(15, 23, 42, 0.74)", "rgba(255, 255, 255, 0.76)"),
-    inkMuted: dual("rgba(15, 23, 42, 0.50)", "rgba(255, 255, 255, 0.50)"),
-    accentCyan: dual("#0284C7", "#38BDF8"),
-    accentBlue: dual("#2563EB", "#60A5FA"),
+    rootBg: "#00000000",
+    cardBg: dual("#FFFFFF73", "#FFFFFF17"),
+    cardBorder: dual("#FFFFFFB0", "#FFFFFF30"),
+    pillBg: dual("#FFFFFF54", "#FFFFFF12"),
+    pillBorder: dual("#FFFFFF8C", "#FFFFFF24"),
+    ink: dual("#0B1324", "#FFFFFF"),
+    sub: dual("#0F172AC2", "#FFFFFFC4"),
+    muted: dual("#0F172A82", "#FFFFFF82"),
+    cyan: dual("#0284C7", "#38BDF8"),
+    blue: dual("#2563EB", "#60A5FA"),
     good: dual("#059669", "#34D399"),
     warn: dual("#D97706", "#FBBF24"),
-    bad: dual("#E11D48", "#FB7185"),
-    textShadow: "rgba(0, 0, 0, 0.14)"
+    bad: dual("#E11D48", "#FB7185")
   };
 }
 
 /* ============================================================================
- * 2. 主屏幕多尺寸液态玻璃视图渲染器 (Small / Medium / Large / ExtraLarge)
+ * 2. 主屏幕小/中/大尺寸液态玻璃布局 (严格遵循真机 Flex/Spacer 约束)
  * ========================================================================== */
 
-function renderSmallGlass(t, G) {
-  const ringSvg = buildLiquidRingSvg(t.qualityScore);
+function renderSmall(m, G) {
+  const ringUri = buildRingSvgUri(m.score);
 
   return {
     type: "widget",
-    backgroundColor: G.root,
+    backgroundColor: G.rootBg,
     padding: 12,
     gap: 8,
-    url: t.tapUrl,
-    refreshAfter: t.refreshAfter,
+    url: m.tapUrl,
+    refreshAfter: m.refreshAfter,
     children: [
-      // 顶部：网络状态胶囊 + 光学品质圆环
-      {
-        type: "stack",
-        direction: "row",
-        alignItems: "center",
-        gap: 6,
-        children: [
-          glassPill(
-            G,
-            [
-              {
-                type: "image",
-                src: `sf-symbol:${t.local.icon}`,
-                width: 11,
-                height: 11,
-                color: G.accentCyan
-              },
-              {
-                type: "text",
-                text: t.local.shortLabel,
-                font: { size: 11, weight: "semibold" },
-                textColor: G.inkPrimary,
-                maxLines: 1,
-                minScale: 0.75
-              }
-            ],
-            { padding: [4, 8], borderRadius: 99 }
-          ),
-          { type: "spacer" },
-          {
-            type: "image",
-            src: ringSvg,
-            width: 26,
-            height: 26
-          }
-        ]
-      },
+      // 顶栏：连接胶囊 + 品质圆环
+      row([
+        glassPill(G, [
+          symbol(m.local.icon, 11, G.cyan),
+          txt(m.local.shortLabel, 11, G.ink, "semibold", { minScale: 0.75 })
+        ]),
+        spacer(),
+        { type: "image", src: ringUri, width: 26, height: 26 }
+      ]),
 
-      // 中部：出口地区与 ASN 主玻璃透镜舱
-      glassChamber(
+      spacer(),
+
+      // 主玻璃舱：出口地区与 IP
+      glassCard(
         G,
         [
-          {
-            type: "stack",
-            direction: "row",
-            alignItems: "center",
-            gap: 5,
-            children: [
-              {
-                type: "text",
-                text: `${t.proxy.flag} ${t.proxy.regionName}`,
-                font: { size: 14, weight: "bold" },
-                textColor: G.inkPrimary,
-                maxLines: 1,
-                minScale: 0.75,
-                shadowColor: G.textShadow,
-                shadowRadius: 2,
-                shadowOffset: { x: 0, y: 1 }
-              },
-              { type: "spacer" },
-              t.proxy.colo
-                ? {
-                    type: "text",
-                    text: t.proxy.colo,
-                    font: { size: 10, weight: "bold", family: "Menlo" },
-                    textColor: G.accentCyan,
-                    maxLines: 1
-                  }
-                : { type: "spacer", length: 1 }
-            ]
-          },
-          {
-            type: "text",
-            text: t.proxy.ip,
-            font: { size: 11, weight: "medium", family: "Menlo" },
-            textColor: G.inkSecondary,
-            maxLines: 1,
-            minScale: 0.7
-          },
-          {
-            type: "text",
-            text: [t.proxy.asn, t.proxy.org].filter(Boolean).join(" · "),
-            font: { size: 10, weight: "regular" },
-            textColor: G.inkMuted,
-            maxLines: 1,
-            minScale: 0.75
-          }
+          row([
+            txt(`${m.proxy.flag} ${m.proxy.regionName}`, 14, G.ink, "bold", { minScale: 0.72 }),
+            spacer(),
+            m.proxy.colo ? txt(m.proxy.colo, 10, G.cyan, "bold") : null
+          ]),
+          row([txt(m.proxy.ip, 12, G.sub, "semibold", { minScale: 0.65 }), spacer()]),
+          row([
+            txt([m.proxy.asn, m.proxy.org].filter(Boolean).join(" · ") || m.policyLabel, 10, G.muted, "medium", {
+              minScale: 0.72
+            }),
+            spacer()
+          ])
         ],
-        { padding: [8, 10], gap: 3, flex: 1 }
+        { padding: [9, 10], gap: 4, borderRadius: 14 }
       ),
 
-      // 底部：直连与代理双延迟折射胶囊
-      {
-        type: "stack",
-        direction: "row",
-        alignItems: "center",
-        gap: 6,
-        children: [
-          miniLatencyPill(G, "直连", t.direct.ms),
-          miniLatencyPill(G, "代理", t.proxy.ms)
-        ]
-      }
+      spacer(),
+
+      // 底栏：直连与代理双胶囊
+      row(
+        [
+          latencyPill(G, "直连", m.direct.ms),
+          latencyPill(G, "代理", m.proxy.ms)
+        ],
+        { gap: 6 }
+      )
     ]
   };
 }
 
-function renderMediumGlass(t, G) {
-  const waveSvg = buildLiquidWaveSvg(t.historyProxy, t.historyDirect, 176, 48);
-  const ringSvg = buildLiquidRingSvg(t.qualityScore);
+function renderMedium(m, G) {
+  const ringUri = buildRingSvgUri(m.score);
+  const waveUri = buildWaveSvgUri(m.histProxy, m.histDirect, 136, 36);
 
   return {
     type: "widget",
-    backgroundColor: G.root,
+    backgroundColor: G.rootBg,
     padding: 12,
     gap: 8,
-    url: t.tapUrl,
-    refreshAfter: t.refreshAfter,
+    url: m.tapUrl,
+    refreshAfter: m.refreshAfter,
     children: [
       // 顶部悬浮状态栏
-      {
-        type: "stack",
-        direction: "row",
-        alignItems: "center",
-        gap: 6,
-        children: [
-          glassPill(
-            G,
-            [
-              {
-                type: "image",
-                src: `sf-symbol:${t.local.icon}`,
-                width: 12,
-                height: 12,
-                color: G.accentCyan
-              },
-              {
-                type: "text",
-                text: t.local.label,
-                font: { size: 11, weight: "semibold" },
-                textColor: G.inkPrimary,
-                maxLines: 1,
-                minScale: 0.8
-              }
-            ],
-            { padding: [4, 9], borderRadius: 99 }
-          ),
-          t.local.hasIpv6
-            ? glassPill(
-                G,
-                [
-                  {
-                    type: "text",
-                    text: "IPv6",
-                    font: { size: 10, weight: "bold", family: "Menlo" },
-                    textColor: G.good
-                  }
-                ],
-                { padding: [4, 7], borderRadius: 99 }
-              )
-            : { type: "spacer", length: 1 },
-          { type: "spacer" },
-          {
-            type: "image",
-            src: "sf-symbol:clock",
-            width: 10,
-            height: 10,
-            color: G.inkMuted
-          },
-          {
-            type: "date",
-            date: t.nowIso,
-            format: "relative",
-            font: { size: 10, weight: "medium" },
-            textColor: G.inkMuted,
-            maxLines: 1
-          }
-        ]
-      },
-
-      // 主体双透镜玻璃舱（1:1.15 黄金分栏）
-      {
-        type: "stack",
-        direction: "row",
-        alignItems: "center",
-        gap: 8,
-        flex: 1,
-        children: [
-          // 左舱：代理出口透视 + 光学评分环
-          glassChamber(
-            G,
-            [
-              {
-                type: "stack",
-                direction: "row",
-                alignItems: "center",
-                gap: 6,
-                children: [
-                  {
-                    type: "text",
-                    text: `${t.proxy.flag} ${t.proxy.regionName}`,
-                    font: { size: 15, weight: "bold" },
-                    textColor: G.inkPrimary,
-                    maxLines: 1,
-                    minScale: 0.75,
-                    shadowColor: G.textShadow,
-                    shadowRadius: 2,
-                    shadowOffset: { x: 0, y: 1 }
-                  },
-                  { type: "spacer" },
-                  {
-                    type: "image",
-                    src: ringSvg,
-                    width: 28,
-                    height: 28
-                  }
-                ]
-              },
-              {
-                type: "text",
-                text: t.proxy.ip,
-                font: { size: 12, weight: "semibold", family: "Menlo" },
-                textColor: G.inkSecondary,
-                maxLines: 1,
-                minScale: 0.72
-              },
-              { type: "spacer" },
-              {
-                type: "stack",
-                direction: "row",
-                alignItems: "center",
-                gap: 5,
-                children: [
-                  {
-                    type: "text",
-                    text: [t.proxy.asn, t.proxy.org].filter(Boolean).join(" · "),
-                    font: { size: 10, weight: "medium" },
-                    textColor: G.inkMuted,
-                    maxLines: 1,
-                    minScale: 0.75,
-                    flex: 1
-                  },
-                  t.proxy.colo
-                    ? {
-                        type: "text",
-                        text: t.proxy.colo,
-                        font: { size: 10, weight: "bold", family: "Menlo" },
-                        textColor: G.accentCyan
-                      }
-                    : { type: "spacer", length: 1 }
-                ]
-              }
-            ],
-            { flex: 10, padding: [10, 11], gap: 4 }
-          ),
-
-          // 右舱：液态波形曲线 + 三路实时探针
-          glassChamber(
-            G,
-            [
-              {
-                type: "stack",
-                direction: "row",
-                alignItems: "center",
-                children: [
-                  {
-                    type: "text",
-                    text: t.policyLabel,
-                    font: { size: 11, weight: "semibold" },
-                    textColor: G.inkSecondary,
-                    maxLines: 1,
-                    minScale: 0.8
-                  },
-                  { type: "spacer" },
-                  {
-                    type: "text",
-                    text: formatMs(t.proxy.ms),
-                    font: { size: 11, weight: "bold", family: "Menlo" },
-                    textColor: latencyColor(G, t.proxy.ms)
-                  }
-                ]
-              },
-              {
-                type: "stack",
-                direction: "row",
-                alignItems: "center",
-                children: [
-                  { type: "spacer" },
-                  {
-                    type: "image",
-                    src: waveSvg,
-                    width: 134,
-                    height: 34,
-                    resizeMode: "contain"
-                  },
-                  { type: "spacer" }
-                ]
-              },
-              { type: "spacer" },
-              {
-                type: "stack",
-                direction: "row",
-                alignItems: "center",
-                gap: 4,
-                children: [
-                  compactMetricBadge(G, "直连", t.direct.ms),
-                  compactMetricBadge(G, "AI", t.services[1].ms),
-                  compactMetricBadge(G, "媒体", t.services[2].ms)
-                ]
-              }
-            ],
-            { flex: 11, padding: [10, 11], gap: 4 }
-          )
-        ]
-      }
-    ]
-  };
-}
-
-function renderLargeGlass(t, G, isExtraLarge) {
-  const waveWidth = isExtraLarge ? 520 : 284;
-  const waveSvg = buildLiquidWaveSvg(t.historyProxy, t.historyDirect, waveWidth, 54);
-  const ringSvg = buildLiquidRingSvg(t.qualityScore);
-
-  return {
-    type: "widget",
-    backgroundColor: G.root,
-    padding: 14,
-    gap: 10,
-    url: t.tapUrl,
-    refreshAfter: t.refreshAfter,
-    children: [
-      // 1. 顶部液态玻璃悬浮顶栏
-      {
-        type: "stack",
-        direction: "row",
-        alignItems: "center",
-        gap: 8,
-        children: [
-          glassPill(
-            G,
-            [
-              {
-                type: "image",
-                src: "sf-symbol:drop.halffull",
-                width: 12,
-                height: 12,
-                color: G.accentCyan
-              },
-              {
-                type: "text",
-                text: t.title,
-                font: { size: 12, weight: "bold" },
-                textColor: G.inkPrimary,
-                maxLines: 1
-              }
-            ],
-            { padding: [5, 10], borderRadius: 99 }
-          ),
-          glassPill(
-            G,
-            [
-              {
-                type: "image",
-                src: `sf-symbol:${t.local.icon}`,
-                width: 11,
-                height: 11,
-                color: G.good
-              },
-              {
-                type: "text",
-                text: t.local.label,
-                font: { size: 11, weight: "medium" },
-                textColor: G.inkSecondary,
-                maxLines: 1,
-                minScale: 0.75
-              }
-            ],
-            { padding: [5, 9], borderRadius: 99 }
-          ),
-          { type: "spacer" },
-          {
-            type: "date",
-            date: t.nowIso,
-            format: "relative",
-            font: { size: 11, weight: "medium" },
-            textColor: G.inkMuted,
-            maxLines: 1
-          }
-        ]
-      },
-
-      // 2. 双联主透视玻璃舱：左本地/直连链路，右全球代理出口
-      {
-        type: "stack",
-        direction: "row",
-        alignItems: "center",
-        gap: 10,
-        children: [
-          // 左舱：本地与直连链路
-          glassChamber(
-            G,
-            [
-              {
-                type: "stack",
-                direction: "row",
-                alignItems: "center",
-                children: [
-                  {
-                    type: "image",
-                    src: "sf-symbol:network",
-                    width: 13,
-                    height: 13,
-                    color: G.accentBlue
-                  },
-                  { type: "spacer", length: 5 },
-                  {
-                    type: "text",
-                    text: "本地与直连",
-                    font: { size: 12, weight: "semibold" },
-                    textColor: G.inkSecondary
-                  },
-                  { type: "spacer" },
-                  {
-                    type: "text",
-                    text: formatMs(t.direct.ms),
-                    font: { size: 11, weight: "bold", family: "Menlo" },
-                    textColor: latencyColor(G, t.direct.ms)
-                  }
-                ]
-              },
-              {
-                type: "text",
-                text: `${t.direct.flag} ${t.direct.ip}`,
-                font: { size: 13, weight: "bold", family: "Menlo" },
-                textColor: G.inkPrimary,
-                maxLines: 1,
-                minScale: 0.72,
-                shadowColor: G.textShadow,
-                shadowRadius: 2,
-                shadowOffset: { x: 0, y: 1 }
-              },
-              keyValueRow(G, "内网地址", t.local.ipv4),
-              keyValueRow(
-                G,
-                "双栈 / DNS",
-                `${t.local.hasIpv6 ? "IPv4+v6" : "IPv4"} · ${t.local.primaryDns}`
-              )
-            ],
-            { flex: 1, padding: [11, 12], gap: 6 }
-          ),
-
-          // 右舱：代理出口与 ASN
-          glassChamber(
-            G,
-            [
-              {
-                type: "stack",
-                direction: "row",
-                alignItems: "center",
-                children: [
-                  {
-                    type: "text",
-                    text: `${t.proxy.flag} ${t.proxy.regionName}`,
-                    font: { size: 14, weight: "bold" },
-                    textColor: G.inkPrimary,
-                    maxLines: 1,
-                    minScale: 0.75
-                  },
-                  { type: "spacer" },
-                  {
-                    type: "image",
-                    src: ringSvg,
-                    width: 26,
-                    height: 26
-                  }
-                ]
-              },
-              {
-                type: "text",
-                text: t.proxy.ip,
-                font: { size: 13, weight: "bold", family: "Menlo" },
-                textColor: G.inkPrimary,
-                maxLines: 1,
-                minScale: 0.72,
-                shadowColor: G.textShadow,
-                shadowRadius: 2,
-                shadowOffset: { x: 0, y: 1 }
-              },
-              keyValueRow(G, "自治系统", [t.proxy.asn, t.proxy.org].filter(Boolean).join(" ")),
-              keyValueRow(
-                G,
-                "边缘节点",
-                [t.proxy.colo || "Auto", t.proxy.httpVer, formatMs(t.proxy.ms)]
-                  .filter(Boolean)
-                  .join(" · ")
-              )
-            ],
-            { flex: 1, padding: [11, 12], gap: 6 }
-          )
-        ]
-      },
-
-      // 3. 中部液态玻璃双轨延迟波形舱
-      glassChamber(
-        G,
+      row(
         [
-          {
-            type: "stack",
-            direction: "row",
-            alignItems: "center",
-            gap: 8,
-            children: [
-              {
-                type: "image",
-                src: "sf-symbol:waveform.path.ecg",
-                width: 13,
-                height: 13,
-                color: G.accentCyan
-              },
-              {
-                type: "text",
-                text: `链路折射脉搏 · ${t.policyLabel}`,
-                font: { size: 12, weight: "semibold" },
-                textColor: G.inkPrimary,
-                maxLines: 1
-              },
-              { type: "spacer" },
-              legendDot(G, "#38BDF8", "代理"),
-              legendDot(G, "#34D399", "直连")
-            ]
-          },
-          {
-            type: "stack",
-            direction: "row",
-            alignItems: "center",
-            children: [
-              { type: "spacer" },
-              {
-                type: "image",
-                src: waveSvg,
-                width: waveWidth,
-                height: 54,
-                resizeMode: "contain"
-              },
-              { type: "spacer" }
-            ]
-          }
+          glassPill(G, [
+            symbol(m.local.icon, 11, G.cyan),
+            txt(m.local.label, 11, G.ink, "semibold", { minScale: 0.75 })
+          ]),
+          m.local.hasIpv6
+            ? glassPill(G, [txt("IPv6", 10, G.good, "bold")], { padding: [3, 7] })
+            : null,
+          spacer(),
+          symbol("clock", 10, G.muted),
+          txt(m.timeText, 10, G.muted, "medium")
         ],
-        { flex: 1, padding: [10, 12], gap: 6 }
+        { gap: 6 }
       ),
 
-      // 4. 底部四联服务连通性折射矩阵
-      {
-        type: "stack",
-        direction: "row",
-        alignItems: "center",
-        gap: 8,
-        children: t.services.map((svc) => serviceGlassTile(G, svc))
-      }
+      spacer(),
+
+      // 左右双联玻璃舱（固定高度避免 Egern flex 纵向撑爆）
+      row(
+        [
+          glassCard(
+            G,
+            [
+              row([
+                txt(`${m.proxy.flag} ${m.proxy.regionName}`, 14, G.ink, "bold", { minScale: 0.72 }),
+                spacer(),
+                { type: "image", src: ringUri, width: 26, height: 26 }
+              ]),
+              row([txt(m.proxy.ip, 12, G.sub, "bold", { minScale: 0.65 }), spacer()]),
+              spacer(),
+              row([
+                txt([m.proxy.asn, m.proxy.org].filter(Boolean).join(" · "), 10, G.muted, "medium", {
+                  minScale: 0.7
+                }),
+                spacer(),
+                m.proxy.colo ? txt(m.proxy.colo, 10, G.cyan, "bold") : null
+              ])
+            ],
+            { flex: 1, height: 96, padding: [9, 10], gap: 4, borderRadius: 15 }
+          ),
+
+          glassCard(
+            G,
+            [
+              row([
+                txt(m.policyLabel, 11, G.sub, "semibold", { minScale: 0.75 }),
+                spacer(),
+                txt(fmtMs(m.proxy.ms), 11, msColor(G, m.proxy.ms), "bold")
+              ]),
+              row([
+                spacer(),
+                { type: "image", src: waveUri, width: 136, height: 36, resizeMode: "contain" },
+                spacer()
+              ]),
+              spacer(),
+              row([
+                txt(`直连 ${fmtMs(m.direct.ms)}`, 10, msColor(G, m.direct.ms), "semibold", { minScale: 0.75 }),
+                spacer(),
+                txt(`媒体 ${fmtMs(m.services[2].ms)}`, 10, msColor(G, m.services[2].ms), "semibold", { minScale: 0.75 })
+              ])
+            ],
+            { flex: 1, height: 96, padding: [9, 10], gap: 3, borderRadius: 15 }
+          )
+        ],
+        { gap: 8, height: 96 }
+      )
+    ]
+  };
+}
+
+function renderLarge(m, G, isXL) {
+  const waveW = isXL ? 500 : 282;
+  const ringUri = buildRingSvgUri(m.score);
+  const waveUri = buildWaveSvgUri(m.histProxy, m.histDirect, waveW, 56);
+
+  return {
+    type: "widget",
+    backgroundColor: G.rootBg,
+    padding: 14,
+    gap: 9,
+    url: m.tapUrl,
+    refreshAfter: m.refreshAfter,
+    children: [
+      // 1. 顶部液态玻璃悬浮栏
+      row(
+        [
+          glassPill(G, [
+            symbol("drop.halffull", 12, G.cyan),
+            txt(m.title, 12, G.ink, "bold")
+          ]),
+          glassPill(G, [
+            symbol(m.local.icon, 11, G.good),
+            txt(m.local.label, 11, G.sub, "medium", { minScale: 0.75 })
+          ]),
+          spacer(),
+          txt(m.timeText, 11, G.muted, "medium")
+        ],
+        { gap: 6 }
+      ),
+
+      // 2. 双联主透视玻璃舱
+      row(
+        [
+          glassCard(
+            G,
+            [
+              row([
+                symbol("network", 12, G.blue),
+                spacer(4),
+                txt("本地与直连", 12, G.sub, "semibold"),
+                spacer(),
+                txt(fmtMs(m.direct.ms), 11, msColor(G, m.direct.ms), "bold")
+              ]),
+              row([txt(`${m.direct.flag} ${m.direct.ip}`, 13, G.ink, "bold", { minScale: 0.68 }), spacer()]),
+              spacer(),
+              kvLine(G, "内网 IP", m.local.ipv4),
+              kvLine(G, "协议栈", `${m.local.hasIpv6 ? "IPv4/v6" : "IPv4"} · ${m.local.primaryDns}`)
+            ],
+            { flex: 1, height: 104, padding: [10, 11], gap: 4, borderRadius: 16 }
+          ),
+
+          glassCard(
+            G,
+            [
+              row([
+                txt(`${m.proxy.flag} ${m.proxy.regionName}`, 13, G.ink, "bold", { minScale: 0.72 }),
+                spacer(),
+                { type: "image", src: ringUri, width: 24, height: 24 }
+              ]),
+              row([txt(m.proxy.ip, 13, G.ink, "bold", { minScale: 0.68 }), spacer()]),
+              spacer(),
+              kvLine(G, "运营商", [m.proxy.asn, m.proxy.org].filter(Boolean).join(" ") || "--"),
+              kvLine(G, "边缘点", [m.proxy.colo || "Auto", fmtMs(m.proxy.ms)].join(" · "))
+            ],
+            { flex: 1, height: 104, padding: [10, 11], gap: 4, borderRadius: 16 }
+          )
+        ],
+        { gap: 9, height: 104 }
+      ),
+
+      spacer(),
+
+      // 3. 中部双轨延迟液态波形舱
+      glassCard(
+        G,
+        [
+          row(
+            [
+              symbol("waveform.path.ecg", 12, G.cyan),
+              txt(`链路脉搏 · ${m.policyLabel}`, 12, G.ink, "semibold"),
+              spacer(),
+              txt("● 代理", 10, "#38BDF8", "semibold"),
+              spacer(6),
+              txt("● 直连", 10, "#34D399", "semibold")
+            ],
+            { gap: 5 }
+          ),
+          row([
+            spacer(),
+            { type: "image", src: waveUri, width: waveW, height: 56, resizeMode: "contain" },
+            spacer()
+          ])
+        ],
+        { padding: [10, 12], gap: 6, borderRadius: 16 }
+      ),
+
+      spacer(),
+
+      // 4. 底部四联服务折射矩阵
+      row(
+        m.services.map((svc) =>
+          glassCard(
+            G,
+            [
+              row([
+                symbol(svc.icon, 12, msColor(G, svc.ms)),
+                spacer(),
+                txt(svc.ok ? "●" : "○", 9, msColor(G, svc.ms), "bold")
+              ]),
+              row([txt(svc.label, 11, G.sub, "semibold"), spacer()]),
+              row([txt(fmtMs(svc.ms), 11, G.ink, "bold", { minScale: 0.75 }), spacer()])
+            ],
+            { flex: 1, height: 64, padding: [8, 9], gap: 3, borderRadius: 14 }
+          )
+        ),
+        { gap: 7, height: 64 }
+      )
     ]
   };
 }
 
 /* ============================================================================
- * 3. 锁定屏幕组件渲染器 (Accessory Circular / Rectangular / Inline)
+ * 3. 锁屏组件与异常安全兜底视图
  * ========================================================================== */
 
-function renderAccessoryInline(t) {
+function renderInline(m) {
   return {
     type: "widget",
+    url: m.tapUrl,
+    refreshAfter: m.refreshAfter,
     children: [
-      {
-        type: "text",
-        text: `${t.proxy.flag} ${t.proxy.regionName} ${formatMs(t.proxy.ms)} · 直连 ${formatMs(t.direct.ms)}`
-      }
+      txt(`${m.proxy.flag} ${m.proxy.regionName} ${fmtMs(m.proxy.ms)} · 直连 ${fmtMs(m.direct.ms)}`, 12, null)
     ]
   };
 }
 
-function renderAccessoryCircular(t, G) {
+function renderCircular(m) {
   return {
     type: "widget",
-    backgroundColor: G.root,
-    padding: 6,
+    padding: 4,
+    url: m.tapUrl,
+    refreshAfter: m.refreshAfter,
     children: [
-      {
-        type: "stack",
-        direction: "column",
-        alignItems: "center",
-        gap: 2,
-        flex: 1,
-        children: [
-          { type: "spacer" },
-          {
-            type: "text",
-            text: t.proxy.country || "NET",
-            font: { size: 13, weight: "bold", family: "Menlo" }
-          },
-          {
-            type: "text",
-            text: formatMs(t.proxy.ms),
-            font: { size: 11, weight: "semibold", family: "Menlo" }
-          },
-          { type: "spacer" }
-        ]
-      }
+      spacer(),
+      row([spacer(), txt(m.proxy.countryCode || "NET", 13, null, "bold"), spacer()]),
+      row([spacer(), txt(fmtMs(m.proxy.ms), 10, null, "medium"), spacer()]),
+      spacer()
     ]
   };
 }
 
-function renderAccessoryRectangular(t, G) {
+function renderRectangular(m) {
   return {
     type: "widget",
-    backgroundColor: G.root,
     gap: 2,
+    url: m.tapUrl,
+    refreshAfter: m.refreshAfter,
     children: [
-      {
-        type: "stack",
-        direction: "row",
-        alignItems: "center",
-        gap: 4,
-        children: [
-          {
-            type: "image",
-            src: `sf-symbol:${t.local.icon}`,
-            width: 12,
-            height: 12
-          },
-          {
-            type: "text",
-            text: `${t.proxy.flag} ${t.proxy.regionName}`,
-            font: { size: 13, weight: "bold" },
-            maxLines: 1
-          },
-          { type: "spacer" },
-          {
-            type: "text",
-            text: `${t.qualityScore}`,
-            font: { size: 12, weight: "bold", family: "Menlo" }
-          }
-        ]
-      },
-      {
-        type: "text",
-        text: t.proxy.ip,
-        font: { size: 11, weight: "medium", family: "Menlo" },
-        maxLines: 1
-      },
-      {
-        type: "text",
-        text: `代理 ${formatMs(t.proxy.ms)} · 直连 ${formatMs(t.direct.ms)}`,
-        font: { size: 11, weight: "regular" },
-        maxLines: 1
-      }
+      row([txt(`${m.proxy.flag} ${m.proxy.regionName}`, 13, null, "bold"), spacer(), txt(`${m.score}分`, 12, null, "semibold")]),
+      txt(m.proxy.ip, 11, null, "medium"),
+      txt(`代理 ${fmtMs(m.proxy.ms)} · 直连 ${fmtMs(m.direct.ms)}`, 11, null, "regular")
+    ]
+  };
+}
+
+function renderEmergencyFallback(ctx, err) {
+  const G = createGlassPalette("crystal");
+  const msg = shortenOrg(String((err && err.message) || err || "正在初始化"));
+  return {
+    type: "widget",
+    backgroundColor: G.rootBg,
+    padding: 14,
+    gap: 6,
+    refreshAfter: new Date(Date.now() + 5 * 60000).toISOString(),
+    children: [
+      row([symbol("drop.halffull", 14, G.cyan), spacer(5), txt("Aura Glass", 14, G.ink, "bold"), spacer()]),
+      spacer(),
+      glassCard(
+        G,
+        [
+          row([txt("液态玻璃组件已就绪", 13, G.ink, "semibold"), spacer()]),
+          row([txt(`状态：${msg}`, 11, G.sub, "regular", { maxLines: 2 }), spacer()])
+        ],
+        { padding: [10, 12], gap: 4, borderRadius: 14 }
+      ),
+      spacer()
     ]
   };
 }
 
 /* ============================================================================
- * 4. 可复用液态玻璃 UI 组件原语 (Glass Chambers, Pills & Micro-Tiles)
+ * 4. 基础 DSL 构造器 (无实验性属性，100% 兼容各版本 Egern)
  * ========================================================================== */
 
-function glassChamber(G, children, opts = {}) {
+function txt(text, size, color, weight = "regular", extra = {}) {
+  const node = {
+    type: "text",
+    text: String(text == null ? "" : text),
+    font: { size, weight },
+    maxLines: extra.maxLines || 1
+  };
+  if (color) node.textColor = color;
+  if (extra.minScale) node.minScale = extra.minScale;
+  return node;
+}
+
+function symbol(name, size, color) {
+  const node = {
+    type: "image",
+    src: `sf-symbol:${name}`,
+    width: size,
+    height: size
+  };
+  if (color) node.color = color;
+  return node;
+}
+
+function row(children, extra = {}) {
+  return {
+    type: "stack",
+    direction: "row",
+    alignItems: "center",
+    children: children.filter(Boolean),
+    ...extra
+  };
+}
+
+function spacer(length) {
+  return typeof length === "number" ? { type: "spacer", length } : { type: "spacer" };
+}
+
+function glassCard(G, children, opts = {}) {
   const node = {
     type: "stack",
-    direction: opts.direction || "column",
-    alignItems: opts.alignItems || "start",
-    padding: opts.padding || 10,
-    gap: opts.gap !== undefined ? opts.gap : 6,
-    backgroundGradient: G.chamberGradient,
-    borderRadius: opts.borderRadius !== undefined ? opts.borderRadius : "auto",
-    borderWidth: 0.8,
-    borderColor: G.rimBorder,
-    children
+    direction: "column",
+    alignItems: "start",
+    padding: opts.padding || [10, 10],
+    gap: opts.gap !== undefined ? opts.gap : 4,
+    backgroundColor: G.cardBg,
+    borderRadius: typeof opts.borderRadius === "number" ? opts.borderRadius : 15,
+    borderWidth: 1,
+    borderColor: G.cardBorder,
+    children: children.filter(Boolean)
   };
   if (opts.flex !== undefined) node.flex = opts.flex;
+  if (opts.height !== undefined) node.height = opts.height;
   return node;
 }
 
@@ -1008,239 +634,109 @@ function glassPill(G, children, opts = {}) {
     type: "stack",
     direction: "row",
     alignItems: "center",
-    padding: opts.padding || [4, 8],
+    padding: opts.padding || [4, 9],
     gap: opts.gap !== undefined ? opts.gap : 5,
-    backgroundGradient: G.pillGradient,
-    borderRadius: opts.borderRadius || 14,
-    borderWidth: 0.75,
+    backgroundColor: G.pillBg,
+    borderRadius: typeof opts.borderRadius === "number" ? opts.borderRadius : 99,
+    borderWidth: 1,
     borderColor: G.pillBorder,
-    children
+    children: children.filter(Boolean)
   };
   if (opts.flex !== undefined) node.flex = opts.flex;
+  if (opts.height !== undefined) node.height = opts.height;
   return node;
 }
 
-function miniLatencyPill(G, label, ms) {
+function latencyPill(G, label, ms) {
   return glassPill(
     G,
     [
-      {
-        type: "text",
-        text: label,
-        font: { size: 10, weight: "medium" },
-        textColor: G.inkSecondary
-      },
-      { type: "spacer" },
-      {
-        type: "text",
-        text: formatMs(ms),
-        font: { size: 10, weight: "bold", family: "Menlo" },
-        textColor: latencyColor(G, ms)
-      }
+      txt(label, 10, G.sub, "medium"),
+      spacer(),
+      txt(fmtMs(ms), 10, msColor(G, ms), "bold")
     ],
-    { flex: 1, padding: [5, 8], borderRadius: 12 }
+    { flex: 1, height: 24, padding: [4, 8], borderRadius: 11 }
   );
 }
 
-function compactMetricBadge(G, label, ms) {
-  return glassPill(
-    G,
-    [
-      {
-        type: "text",
-        text: label,
-        font: { size: 9, weight: "medium" },
-        textColor: G.inkMuted,
-        maxLines: 1
-      },
-      { type: "spacer" },
-      {
-        type: "text",
-        text: ms > 0 ? `${ms}` : "--",
-        font: { size: 10, weight: "bold", family: "Menlo" },
-        textColor: latencyColor(G, ms),
-        maxLines: 1
-      }
-    ],
-    { flex: 1, padding: [4, 6], borderRadius: 9, gap: 2 }
-  );
-}
-
-function serviceGlassTile(G, svc) {
-  return glassChamber(
-    G,
-    [
-      {
-        type: "stack",
-        direction: "row",
-        alignItems: "center",
-        children: [
-          {
-            type: "image",
-            src: `sf-symbol:${svc.icon}`,
-            width: 12,
-            height: 12,
-            color: latencyColor(G, svc.ms)
-          },
-          { type: "spacer" },
-          {
-            type: "text",
-            text: svc.ok && svc.ms > 0 ? "●" : "○",
-            font: { size: 8, weight: "bold" },
-            textColor: latencyColor(G, svc.ms)
-          }
-        ]
-      },
-      {
-        type: "text",
-        text: svc.label,
-        font: { size: 11, weight: "semibold" },
-        textColor: G.inkSecondary,
-        maxLines: 1,
-        minScale: 0.8
-      },
-      {
-        type: "text",
-        text: formatMs(svc.ms),
-        font: { size: 11, weight: "bold", family: "Menlo" },
-        textColor: G.inkPrimary,
-        maxLines: 1,
-        minScale: 0.75
-      }
-    ],
-    { flex: 1, padding: [8, 9], gap: 3, borderRadius: 14 }
-  );
-}
-
-function keyValueRow(G, key, value) {
-  return {
-    type: "stack",
-    direction: "row",
-    alignItems: "center",
-    gap: 4,
-    children: [
-      {
-        type: "text",
-        text: key,
-        font: { size: 10, weight: "regular" },
-        textColor: G.inkMuted,
-        maxLines: 1
-      },
-      { type: "spacer" },
-      {
-        type: "text",
-        text: value || "--",
-        font: { size: 10, weight: "medium" },
-        textColor: G.inkSecondary,
-        maxLines: 1,
-        minScale: 0.72
-      }
-    ]
-  };
-}
-
-function legendDot(G, hexColor, label) {
-  return {
-    type: "stack",
-    direction: "row",
-    alignItems: "center",
-    gap: 3,
-    children: [
-      {
-        type: "text",
-        text: "●",
-        font: { size: 9, weight: "bold" },
-        textColor: hexColor
-      },
-      {
-        type: "text",
-        text: label,
-        font: { size: 10, weight: "medium" },
-        textColor: G.inkMuted
-      }
-    ]
-  };
+function kvLine(G, k, v) {
+  return row([
+    txt(k, 10, G.muted, "regular"),
+    spacer(),
+    txt(v || "--", 10, G.sub, "medium", { minScale: 0.72 })
+  ]);
 }
 
 /* ============================================================================
- * 5. 动态矢量液态玻璃图形生成器 (Pure-JS Base64 SVG Ring & Bezier Wave)
+ * 5. 真机验证 SVG 矢量图形编码器 (显式 3x 栅格尺寸 + URL 编码)
  * ========================================================================== */
 
-function buildLiquidRingSvg(score) {
-  const clamped = clampNumber(score, 0, 100, 85);
-  const r = 16;
-  const c = 2 * Math.PI * r;
-  const dash = ((clamped / 100) * c).toFixed(2);
-  const gap = (c - (clamped / 100) * c).toFixed(2);
-  const strokeStart = clamped >= 80 ? "#34D399" : clamped >= 55 ? "#FBBF24" : "#FB7185";
-  const strokeEnd = clamped >= 80 ? "#38BDF8" : clamped >= 55 ? "#FB923C" : "#F43F5E";
-
-  const svg =
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 42 42">` +
-    `<defs>` +
-    `<linearGradient id="rg" x1="0%" y1="0%" x2="100%" y2="100%">` +
-    `<stop offset="0%" stop-color="${strokeStart}"/>` +
-    `<stop offset="100%" stop-color="${strokeEnd}"/>` +
-    `</linearGradient>` +
-    `</defs>` +
-    `<circle cx="21" cy="21" r="${r}" fill="rgba(15,23,42,0.20)" stroke="rgba(255,255,255,0.24)" stroke-width="3.4"/>` +
-    `<circle cx="21" cy="21" r="${r}" fill="none" stroke="url(#rg)" stroke-width="3.4" stroke-linecap="round" ` +
-    `stroke-dasharray="${dash} ${gap}" transform="rotate(-90 21 21)"/>` +
-    `<text x="21" y="24.5" text-anchor="middle" font-family="Menlo, sans-serif" font-size="10.5" font-weight="700" fill="#FFFFFF">${clamped}</text>` +
-    `</svg>`;
-
-  return `data:image/svg+xml;base64,${encodeBase64Utf8(svg)}`;
+function encodeSvgDataUri(svg) {
+  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg).replace(/'/g, "%27");
 }
 
-function buildLiquidWaveSvg(proxySeries, directSeries, width, height) {
-  const pList = normalizeSeries(proxySeries, 120);
-  const dList = normalizeSeries(directSeries, 38);
-  const allValues = pList.concat(dList);
-  const maxVal = Math.max(200, ...allValues) * 1.12;
-  const minVal = 0;
+function buildRingSvgUri(score) {
+  const val = clampNum(score, 0, 100, 88);
+  const r = 16;
+  const c = 2 * Math.PI * r;
+  const dash = ((val / 100) * c).toFixed(2);
+  const rest = (c - (val / 100) * c).toFixed(2);
+  const color = val >= 80 ? "#34D399" : val >= 55 ? "#FBBF24" : "#FB7185";
 
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="126" height="126" viewBox="0 0 42 42">` +
+    `<circle cx="21" cy="21" r="${r}" fill="rgba(15,23,42,0.22)" stroke="rgba(255,255,255,0.28)" stroke-width="3.4"/>` +
+    `<circle cx="21" cy="21" r="${r}" fill="none" stroke="${color}" stroke-width="3.4" stroke-linecap="round" ` +
+    `stroke-dasharray="${dash} ${rest}" transform="rotate(-90 21 21)"/>` +
+    `<text x="21" y="24.6" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,sans-serif" font-size="10.5" font-weight="700" fill="#FFFFFF">${val}</text>` +
+    `</svg>`;
+
+  return encodeSvgDataUri(svg);
+}
+
+function buildWaveSvgUri(proxyHist, directHist, W, H) {
+  const pArr = padHistory(proxyHist, 115);
+  const dArr = padHistory(directHist, 36);
+  const maxVal = Math.max(180, ...pArr, ...dArr) * 1.12;
   const padX = 4;
-  const padY = 6;
-  const usableW = width - padX * 2;
-  const usableH = height - padY * 2;
+  const padY = 5;
+  const uw = W - padX * 2;
+  const uh = H - padY * 2;
 
-  const toPoints = (arr) =>
-    arr.map((val, idx) => {
-      const x = padX + (idx / Math.max(1, arr.length - 1)) * usableW;
-      const ratio = clampNumber((val - minVal) / (maxVal - minVal), 0.04, 0.96, 0.3);
-      const y = padY + usableH * (1 - ratio);
+  const mapPts = (arr) =>
+    arr.map((v, i) => {
+      const x = padX + (i / Math.max(1, arr.length - 1)) * uw;
+      const ratio = clampNum(v / maxVal, 0.06, 0.94, 0.3);
+      const y = padY + uh * (1 - ratio);
       return { x: Number(x.toFixed(1)), y: Number(y.toFixed(1)) };
     });
 
-  const pPts = toPoints(pList);
-  const dPts = toPoints(dList);
-
-  const pPath = buildSmoothBezierPath(pPts);
-  const dPath = buildSmoothBezierPath(dPts);
-  const pLast = pPts[pPts.length - 1];
-  const pFirst = pPts[0];
-  const areaPath = `${pPath} L ${pLast.x},${height - 2} L ${pFirst.x},${height - 2} Z`;
-  const midY = (height * 0.5).toFixed(1);
+  const pPts = mapPts(pArr);
+  const dPts = mapPts(dArr);
+  const pPath = smoothPath(pPts);
+  const dPath = smoothPath(dPts);
+  const last = pPts[pPts.length - 1];
+  const first = pPts[0];
+  const area = `${pPath} L ${last.x},${H - 2} L ${first.x},${H - 2} Z`;
 
   const svg =
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}">` +
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${W * 3}" height="${H * 3}" viewBox="0 0 ${W} ${H}">` +
     `<defs>` +
-    `<linearGradient id="areaG" x1="0" y1="0" x2="0" y2="1">` +
-    `<stop offset="0%" stop-color="#38BDF8" stop-opacity="0.34"/>` +
+    `<linearGradient id="wg" x1="0" y1="0" x2="0" y2="1">` +
+    `<stop offset="0%" stop-color="#38BDF8" stop-opacity="0.32"/>` +
     `<stop offset="100%" stop-color="#38BDF8" stop-opacity="0.0"/>` +
     `</linearGradient>` +
     `</defs>` +
-    `<line x1="${padX}" y1="${midY}" x2="${width - padX}" y2="${midY}" stroke="rgba(255,255,255,0.16)" stroke-width="0.8" stroke-dasharray="3 3"/>` +
-    `<path d="${areaPath}" fill="url(#areaG)"/>` +
-    `<path d="${dPath}" fill="none" stroke="#34D399" stroke-opacity="0.82" stroke-width="1.6" stroke-linecap="round"/>` +
-    `<path d="${pPath}" fill="none" stroke="#38BDF8" stroke-width="2.2" stroke-linecap="round"/>` +
-    `<circle cx="${pLast.x}" cy="${pLast.y}" r="3.2" fill="#FFFFFF" stroke="#38BDF8" stroke-width="1.8"/>` +
+    `<path d="${area}" fill="url(#wg)"/>` +
+    `<path d="${dPath}" fill="none" stroke="#34D399" stroke-opacity="0.85" stroke-width="1.6" stroke-linecap="round"/>` +
+    `<path d="${pPath}" fill="none" stroke="#38BDF8" stroke-width="2.1" stroke-linecap="round"/>` +
+    `<circle cx="${last.x}" cy="${last.y}" r="2.8" fill="#FFFFFF" stroke="#38BDF8" stroke-width="1.6"/>` +
     `</svg>`;
 
-  return `data:image/svg+xml;base64,${encodeBase64Utf8(svg)}`;
+  return encodeSvgDataUri(svg);
 }
 
-function buildSmoothBezierPath(pts) {
+function smoothPath(pts) {
   if (!pts.length) return "";
   if (pts.length === 1) return `M ${pts[0].x},${pts[0].y}`;
   let d = `M ${pts[0].x},${pts[0].y}`;
@@ -1249,193 +745,221 @@ function buildSmoothBezierPath(pts) {
     const p1 = pts[i];
     const p2 = pts[i + 1];
     const p3 = pts[i + 2 < pts.length ? i + 2 : i + 1];
-    const cp1x = (p1.x + (p2.x - p0.x) / 6).toFixed(1);
-    const cp1y = (p1.y + (p2.y - p0.y) / 6).toFixed(1);
-    const cp2x = (p2.x - (p3.x - p1.x) / 6).toFixed(1);
-    const cp2y = (p2.y - (p3.y - p1.y) / 6).toFixed(1);
-    d += ` C ${cp1x},${cp1y} ${cp2x},${cp2y} ${p2.x},${p2.y}`;
+    const c1x = (p1.x + (p2.x - p0.x) / 6).toFixed(1);
+    const c1y = (p1.y + (p2.y - p0.y) / 6).toFixed(1);
+    const c2x = (p2.x - (p3.x - p1.x) / 6).toFixed(1);
+    const c2y = (p2.y - (p3.y - p1.y) / 6).toFixed(1);
+    d += ` C ${c1x},${c1y} ${c2x},${c2y} ${p2.x},${p2.y}`;
   }
   return d;
 }
 
-function normalizeSeries(list, fallbackVal) {
+function padHistory(list, seedFallback) {
   const valid = Array.isArray(list) ? list.filter((n) => typeof n === "number" && n > 0) : [];
-  if (valid.length >= 6) return valid.slice(-MAX_HISTORY_POINTS);
-  const seed = valid.length ? valid[valid.length - 1] : fallbackVal;
-  const waveOffsets = [-12, 6, -5, 10, -3, 4];
-  const padded = waveOffsets.map((delta) => Math.max(12, Math.round(seed + delta)));
-  return padded.concat(valid).slice(-MAX_HISTORY_POINTS);
+  if (valid.length >= 6) return valid.slice(-MAX_POINTS);
+  const base = valid.length ? valid[valid.length - 1] : seedFallback;
+  const deltas = [-10, 7, -4, 9, -3, 5];
+  return deltas.map((d) => Math.max(12, Math.round(base + d))).concat(valid).slice(-MAX_POINTS);
 }
 
 /* ============================================================================
- * 6. 网络探测、设备读取与纯 JS 工具函数
+ * 6. 极速并发网络探测 (1.9s 硬超时上限) 与辅助工具
  * ========================================================================== */
 
-async function requestWithFallback(ctx, method, url, opts = {}) {
-  if (!ctx || !ctx.http) {
-    throw new Error("ctx.http unavailable");
+function withDeadline(promise, ms, fallbackVal) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve(fallbackVal);
+      }
+    }, ms);
+
+    promise
+      .then((res) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(res);
+        }
+      })
+      .catch(() => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(fallbackVal);
+        }
+      });
+  });
+}
+
+async function httpGetSafe(ctx, url, opts = {}) {
+  if (!ctx || !ctx.http || typeof ctx.http.get !== "function") {
+    throw new Error("http unavailable");
   }
-  const fn = method === "HEAD" ? ctx.http.head.bind(ctx.http) : ctx.http.get.bind(ctx.http);
   const reqOpts = {
-    timeout: opts.timeout || 3000,
-    headers: opts.headers || { "User-Agent": "Egern-AuraGlass/1.0" }
+    timeout: opts.timeout || 1500,
+    headers: { "User-Agent": "Egern-AuraGlass/2.0" }
   };
-  if (opts.policy) {
-    reqOpts.policy = opts.policy;
-  }
+  if (opts.policy) reqOpts.policy = opts.policy;
 
   try {
-    return await fn(url, reqOpts);
+    return await ctx.http.get(url, reqOpts);
   } catch (err) {
-    if (opts.policy && opts.allowPolicyFallback) {
-      const retryOpts = { timeout: reqOpts.timeout, headers: reqOpts.headers };
-      return await fn(url, retryOpts);
+    if (opts.policy && opts.fallbackNoPolicy) {
+      return await ctx.http.get(url, { timeout: reqOpts.timeout, headers: reqOpts.headers });
     }
     throw err;
   }
 }
 
-async function measureLatency(ctx, url, opts = {}) {
-  const start = Date.now();
+async function probeLatency(ctx, url, opts = {}) {
+  const t0 = Date.now();
   try {
-    const resp = await requestWithFallback(ctx, opts.method || "GET", url, opts);
-    const ms = Math.max(1, Date.now() - start);
-    const ok = resp && resp.status >= 200 && resp.status < 405;
+    const resp = await httpGetSafe(ctx, url, opts);
+    const ms = Math.max(1, Date.now() - t0);
+    const ok = Boolean(resp && resp.status >= 200 && resp.status < 400);
     return { ok, ms: ok ? ms : 0 };
   } catch (_) {
     return { ok: false, ms: 0 };
   }
 }
 
-async function fetchCloudflareTrace(ctx, policy, timeout) {
-  const endpoints = [
-    "https://1.0.0.1/cdn-cgi/trace",
-    "https://www.cloudflare.com/cdn-cgi/trace"
-  ];
-
-  for (const url of endpoints) {
-    const start = Date.now();
-    try {
-      const resp = await requestWithFallback(ctx, "GET", url, {
+async function probeExitInfo(ctx, policy, timeout) {
+  // 两个快速出口源并发竞速，谁先返回用谁，绝不串行苦等
+  const tasks = [
+    (async () => {
+      const t0 = Date.now();
+      const resp = await httpGetSafe(ctx, "https://www.cloudflare.com/cdn-cgi/trace", {
         policy: policy || undefined,
         timeout,
-        allowPolicyFallback: true
+        fallbackNoPolicy: true
       });
-      if (!resp || resp.status < 200 || resp.status >= 300) continue;
-      const latencyMs = Math.max(1, Date.now() - start);
-      const body = await resp.text();
-      const map = {};
-      for (const line of String(body).split("\n")) {
-        const idx = line.indexOf("=");
-        if (idx > 0) {
-          map[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
-        }
+      if (!resp || resp.status !== 200) throw new Error("cf status");
+      const ms = Math.max(1, Date.now() - t0);
+      const kv = {};
+      for (const line of String(await resp.text()).split("\n")) {
+        const i = line.indexOf("=");
+        if (i > 0) kv[line.slice(0, i).trim()] = line.slice(i + 1).trim();
       }
-      if (map.ip) {
-        return {
-          ip: map.ip,
-          loc: map.loc || "",
-          colo: map.colo || "",
-          http: map.http || "",
-          latencyMs
-        };
-      }
-    } catch (_) {
-      // 尝试备用节点
-    }
-  }
-
-  // 兜底 IP 查询
-  const start = Date.now();
-  try {
-    const resp = await requestWithFallback(ctx, "GET", "https://api.ipify.org?format=json", {
-      policy: policy || undefined,
-      timeout,
-      allowPolicyFallback: true
-    });
-    const latencyMs = Math.max(1, Date.now() - start);
-    const data = await resp.json();
-    return { ip: cleanText(data && data.ip), loc: "", colo: "", http: "", latencyMs };
-  } catch (_) {
-    return { ip: "", loc: "", colo: "", http: "", latencyMs: 0 };
-  }
-}
-
-async function fetchDirectExitIp(ctx, timeout) {
-  const candidates = [
-    {
-      url: "https://myip.ipip.net/json",
-      extract: async (resp) => {
-        const j = await resp.json();
-        return j && j.data && j.data.ip;
-      }
-    },
-    {
-      url: "https://checkip.amazonaws.com",
-      extract: async (resp) => (await resp.text()).trim()
-    }
+      if (!kv.ip) throw new Error("no ip");
+      return { ip: kv.ip, country: kv.loc || "", org: "", asn: "", colo: kv.colo || "", ms };
+    })(),
+    (async () => {
+      const t0 = Date.now();
+      const resp = await httpGetSafe(ctx, "https://my.ippure.com/v1/info", {
+        policy: policy || undefined,
+        timeout,
+        fallbackNoPolicy: true
+      });
+      if (!resp || resp.status !== 200) throw new Error("ippure status");
+      const ms = Math.max(1, Date.now() - t0);
+      const data = JSON.parse(await resp.text());
+      if (!data || !data.ip) throw new Error("no ip");
+      return {
+        ip: cleanStr(data.ip),
+        country: cleanStr(data.countryCode),
+        org: cleanStr(data.asOrganization),
+        asn: data.asn ? `AS${data.asn}` : "",
+        colo: "",
+        ms
+      };
+    })()
   ];
 
-  for (const item of candidates) {
-    const start = Date.now();
-    try {
-      const resp = await requestWithFallback(ctx, "GET", item.url, {
-        policy: "DIRECT",
-        timeout
-      });
-      if (!resp || resp.status < 200 || resp.status >= 300) continue;
-      const latencyMs = Math.max(1, Date.now() - start);
-      const ip = cleanText(await item.extract(resp));
-      if (ip) return { ip, latencyMs };
-    } catch (_) {
-      // 尝试下一候选
-    }
-  }
-  return { ip: "", latencyMs: 0 };
+  return await firstResolved(tasks, { ip: "", country: "", org: "", asn: "", colo: "", ms: 0 });
 }
 
-function readDeviceLink(device) {
+async function probeDirectIp(ctx, timeout) {
+  const tasks = [
+    (async () => {
+      const t0 = Date.now();
+      const resp = await httpGetSafe(ctx, "https://myip.ipip.net/json", { policy: "DIRECT", timeout });
+      if (!resp || resp.status !== 200) throw new Error("ipip");
+      const ms = Math.max(1, Date.now() - t0);
+      const j = JSON.parse(await resp.text());
+      const ip = cleanStr(j && j.data && j.data.ip);
+      if (!ip) throw new Error("empty");
+      return { ip, ms };
+    })(),
+    (async () => {
+      const t0 = Date.now();
+      const resp = await httpGetSafe(ctx, "https://checkip.amazonaws.com", { policy: "DIRECT", timeout });
+      if (!resp || resp.status !== 200) throw new Error("aws");
+      const ms = Math.max(1, Date.now() - t0);
+      const ip = cleanStr(await resp.text());
+      if (!ip) throw new Error("empty");
+      return { ip, ms };
+    })()
+  ];
+  return await firstResolved(tasks, { ip: "", ms: 0 });
+}
+
+function firstResolved(promises, fallback) {
+  return new Promise((resolve) => {
+    let pending = promises.length;
+    let done = false;
+    if (pending === 0) return resolve(fallback);
+    for (const p of promises) {
+      p.then((val) => {
+        if (!done) {
+          done = true;
+          resolve(val);
+        }
+      }).catch(() => {
+        pending -= 1;
+        if (pending <= 0 && !done) {
+          done = true;
+          resolve(fallback);
+        }
+      });
+    }
+  });
+}
+
+function readLocalNetwork(device) {
   const d = device || {};
-  const ssid = cleanText(d.wifi && d.wifi.ssid);
-  const carrier = cleanText(d.cellular && d.cellular.carrier);
-  const radio = cleanText(d.cellular && d.cellular.radio);
-  const ipv4 = cleanText(d.ipv4 && d.ipv4.address) || "未连接";
-  const ipv6 = cleanText(d.ipv6 && d.ipv6.address);
-  const dnsList = Array.isArray(d.dnsServers) ? d.dnsServers.filter(Boolean) : [];
+  const ssid = cleanStr(d.wifi && d.wifi.ssid);
+  const carrier = cleanStr(d.cellular && d.cellular.carrier);
+  const radio = cleanStr(d.cellular && d.cellular.radio);
+  const ipv4 = cleanStr(d.ipv4 && d.ipv4.address) || "未获取";
+  const ipv6 = cleanStr(d.ipv6 && d.ipv6.address);
+  const dns = Array.isArray(d.dnsServers) && d.dnsServers.length ? d.dnsServers[0] : "Auto";
 
   if (ssid) {
     return {
       icon: "wifi",
-      label: ssid,
-      shortLabel: truncateText(ssid, 9),
+      label: trunc(ssid, 12),
+      shortLabel: trunc(ssid, 8),
       ipv4,
       hasIpv6: Boolean(ipv6),
-      primaryDns: dnsList[0] || "系统 DNS"
+      primaryDns: dns
     };
   }
   if (carrier || radio) {
-    const full = [carrier, radio].filter(Boolean).join(" ");
+    const label = [carrier, radio].filter(Boolean).join(" ");
     return {
       icon: "antenna.radiowaves.left.and.right",
-      label: full || "蜂窝网络",
-      shortLabel: truncateText(carrier || radio || "5G", 8),
+      label: trunc(label || "蜂窝数据", 12),
+      shortLabel: trunc(carrier || radio || "5G", 8),
       ipv4,
       hasIpv6: Boolean(ipv6),
-      primaryDns: dnsList[0] || "运营商 DNS"
+      primaryDns: dns
     };
   }
   return {
     icon: "network",
-    label: ipv4 !== "未连接" ? "局域网络" : "离线缓存",
-    shortLabel: ipv4 !== "未连接" ? "LAN" : "Offline",
+    label: ipv4 !== "未获取" ? "本地网络" : "待机网络",
+    shortLabel: "网络",
     ipv4,
     hasIpv6: Boolean(ipv6),
-    primaryDns: dnsList[0] || "Auto"
+    primaryDns: dns
   };
 }
 
 function lookupIpSafe(ctx, ip) {
-  if (!ctx || typeof ctx.lookupIP !== "function" || !cleanText(ip)) return null;
+  if (!ctx || typeof ctx.lookupIP !== "function" || !cleanStr(ip)) return null;
   try {
     return ctx.lookupIP(ip) || null;
   } catch (_) {
@@ -1443,145 +967,93 @@ function lookupIpSafe(ctx, ip) {
   }
 }
 
-function computeLinkQualityScore({ directMs, proxyMs, services }) {
-  const reachableCount = services.filter((s) => s.ok && s.ms > 0).length;
-  if (reachableCount === 0 && proxyMs <= 0 && directMs <= 0) return 0;
-
-  let score = 40 + reachableCount * 12;
-  if (proxyMs > 0) {
-    score += proxyMs < 120 ? 12 : proxyMs < 260 ? 7 : 2;
-  }
-  if (directMs > 0 && directMs < 100) {
-    score += 4;
-  }
-  return clampNumber(Math.round(score), 15, 99, 88);
+function computeQualityScore(directMs, proxyMs, services) {
+  const okCount = services.filter((s) => s.ok).length;
+  if (okCount === 0 && !directMs && !proxyMs) return 60;
+  let s = 44 + okCount * 11;
+  if (proxyMs > 0) s += proxyMs < 140 ? 10 : proxyMs < 280 ? 6 : 2;
+  if (directMs > 0 && directMs < 100) s += 3;
+  return clampNum(Math.round(s), 25, 99, 88);
 }
 
-function latencyColor(G, ms) {
-  if (!ms || ms <= 0) return G.inkMuted;
+function msColor(G, ms) {
+  if (!ms || ms <= 0) return G.muted;
   if (ms <= 160) return G.good;
   if (ms <= 360) return G.warn;
   return G.bad;
 }
 
-function formatMs(ms) {
+function fmtMs(ms) {
   return ms && ms > 0 ? `${Math.round(ms)}ms` : "--";
 }
 
-function formatHttpProtocol(raw) {
-  const s = cleanText(raw).toLowerCase();
-  if (!s) return "";
-  if (s.includes("3")) return "H3";
-  if (s.includes("2")) return "H2";
-  return s.toUpperCase();
+function formatClockNow() {
+  const d = new Date();
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
-function formatDisplayIp(ip, hide) {
-  const raw = cleanText(ip);
+function maskIpIfNeeded(ip, hide) {
+  const raw = cleanStr(ip);
   if (!raw || !hide) return raw || "--";
   if (raw.includes(".")) {
-    const parts = raw.split(".");
-    if (parts.length === 4) return `${parts[0]}.${parts[1]}.*.*`;
+    const p = raw.split(".");
+    if (p.length === 4) return `${p[0]}.${p[1]}.*.*`;
   }
   if (raw.includes(":")) {
-    const segs = raw.split(":").filter(Boolean);
-    return `${segs.slice(0, 2).join(":")}::*`;
+    const p = raw.split(":").filter(Boolean);
+    return p.length >= 2 ? `${p[0]}:${p[1]}::*` : raw;
   }
   return raw;
 }
 
 function countryToFlag(code) {
-  const cc = cleanText(code).toUpperCase();
+  const cc = cleanStr(code).toUpperCase();
   if (!/^[A-Z]{2}$/.test(cc)) return "🌐";
-  const base = 0x1f1e6 - 65;
-  return String.fromCodePoint(base + cc.charCodeAt(0), base + cc.charCodeAt(1));
+  return String.fromCodePoint(127397 + cc.charCodeAt(0), 127397 + cc.charCodeAt(1));
 }
 
-function shortenOrg(org) {
-  const s = cleanText(org)
+function shortenOrg(str) {
+  const s = cleanStr(str)
     .replace(/,?\s*(Inc\.?|LLC|Ltd\.?|Limited|Corporation|Corp\.?|Co\.?)/gi, "")
     .trim();
-  return truncateText(s || "Transit", 18);
+  return trunc(s || "Network", 16);
 }
 
-function truncateText(str, maxLen) {
-  const s = cleanText(str);
-  return s.length > maxLen ? `${s.slice(0, maxLen - 1)}…` : s;
+function trunc(str, n) {
+  const s = cleanStr(str);
+  return s.length > n ? `${s.slice(0, n - 1)}…` : s;
 }
 
 function normalizeTint(val) {
-  const v = cleanText(val).toLowerCase();
+  const v = cleanStr(val).toLowerCase();
   if (v === "aurora" || v === "obsidian") return v;
   return "crystal";
 }
 
-function cleanText(val) {
-  return val === null || val === undefined ? "" : String(val).trim();
+function cleanStr(v) {
+  return v == null ? "" : String(v).trim();
 }
 
-function clampNumber(num, min, max, fallback) {
-  if (typeof num !== "number" || Number.isNaN(num)) return fallback;
-  return Math.min(max, Math.max(min, num));
+function clampNum(n, min, max, fb) {
+  return typeof n === "number" && Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fb;
 }
 
-function pushHistory(arr, val, limit) {
-  const list = Array.isArray(arr) ? arr.filter((n) => typeof n === "number" && n > 0) : [];
-  if (typeof val === "number" && val > 0) {
-    list.push(Math.round(val));
-  }
+function pushSample(arr, val, limit) {
+  const list = Array.isArray(arr) ? arr.filter((x) => typeof x === "number" && x > 0) : [];
+  if (typeof val === "number" && val > 0) list.push(Math.round(val));
   return list.slice(-limit);
 }
 
-function readStorageJSON(ctx, key) {
-  if (!ctx || !ctx.storage || typeof ctx.storage.getJSON !== "function") return null;
+function storageGet(ctx, key) {
   try {
-    return ctx.storage.getJSON(key);
+    return (ctx.storage && ctx.storage.getJSON(key)) || null;
   } catch (_) {
     return null;
   }
 }
 
-function writeStorageJSON(ctx, key, val) {
-  if (!ctx || !ctx.storage || typeof ctx.storage.setJSON !== "function") return;
+function storageSet(ctx, key, val) {
   try {
-    ctx.storage.setJSON(key, val);
-  } catch (_) {
-    // 忽略存储配额异常
-  }
-}
-
-function encodeBase64Utf8(str) {
-  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  const bytes = [];
-  for (let i = 0; i < str.length; i++) {
-    let code = str.charCodeAt(i);
-    if (code < 0x80) {
-      bytes.push(code);
-    } else if (code < 0x800) {
-      bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
-    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
-      const next = str.charCodeAt(++i);
-      code = 0x10000 + (((code & 0x3ff) << 10) | (next & 0x3ff));
-      bytes.push(
-        0xf0 | (code >> 18),
-        0x80 | ((code >> 12) & 0x3f),
-        0x80 | ((code >> 6) & 0x3f),
-        0x80 | (code & 0x3f)
-      );
-    } else {
-      bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
-    }
-  }
-
-  let out = "";
-  for (let i = 0; i < bytes.length; i += 3) {
-    const b0 = bytes[i];
-    const b1 = i + 1 < bytes.length ? bytes[i + 1] : 0;
-    const b2 = i + 2 < bytes.length ? bytes[i + 2] : 0;
-    out += chars[b0 >> 2];
-    out += chars[((b0 & 3) << 4) | (b1 >> 4)];
-    out += i + 1 < bytes.length ? chars[((b1 & 15) << 2) | (b2 >> 6)] : "=";
-    out += i + 2 < bytes.length ? chars[b2 & 63] : "=";
-  }
-  return out;
+    if (ctx.storage) ctx.storage.setJSON(key, val);
+  } catch (_) {}
 }
