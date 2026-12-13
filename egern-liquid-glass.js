@@ -284,7 +284,7 @@ function buildStudioHtml(currentMeta) {
   canvas#previewCanvas {
     max-width: 100%;
     height: auto;
-    border-radius: 20px;
+    border-radius: 22px;
     box-shadow: 0 10px 28px rgba(0,0,0,0.45);
   }
   .primary-btn {
@@ -365,24 +365,24 @@ function buildStudioHtml(currentMeta) {
   <div class="card">
     <div class="step-title"><span>3. iOS 26/27 液态玻璃光学折射</span></div>
     <div class="seg-row" id="presetRow">
-      <div class="seg-btn active" data-preset="droplet">💧 水滴清透折射</div>
+      <div class="seg-btn active" data-preset="droplet">💧 原生薄边液态</div>
+      <div class="seg-btn" data-preset="seamless">🪟 无缝全隐形底</div>
       <div class="seg-btn" data-preset="frosted">🌫️ 凝霜柔焦玻璃</div>
-      <div class="seg-btn" data-preset="seamless">🪟 隐形无缝穿透</div>
     </div>
     <div class="slider-row">
       <span class="lbl">边缘透镜折射</span>
-      <input type="range" id="refractInput" min="0" max="26" value="15">
-      <span class="val" id="refractVal">15</span>
+      <input type="range" id="refractInput" min="0" max="18" value="7">
+      <span class="val" id="refractVal">7</span>
     </div>
     <div class="slider-row">
       <span class="lbl">玻璃柔焦雾度</span>
-      <input type="range" id="blurInput" min="0" max="18" value="1">
-      <span class="val" id="blurVal">1px</span>
+      <input type="range" id="blurInput" min="0" max="18" value="0">
+      <span class="val" id="blurVal">0px</span>
     </div>
     <div class="slider-row">
-      <span class="lbl">镜面高光强度</span>
-      <input type="range" id="rimInput" min="0" max="100" value="68">
-      <span class="val" id="rimVal">68%</span>
+      <span class="lbl">边缘高光强度</span>
+      <input type="range" id="rimInput" min="0" max="100" value="38">
+      <span class="val" id="rimVal">38%</span>
     </div>
     <div class="preview-wrap">
       <div class="hint" style="margin-bottom:8px;">实时光学折射预览（注意圆角边缘的水滴弯曲折射与菲涅尔高光）：</div>
@@ -517,73 +517,109 @@ function renderLiquidGlassSlice(img, rect, opts, targetCanvas) {
 
   const swTotal = srcCanvas.width;
   const shTotal = srcCanvas.height;
-  const radius = Math.min(outW, outH) * 0.215;
-  const bevel = Math.min(outW, outH) * 0.115;
-  const refractAmp = opts.refractPx;
+  // 按真实 iOS 桌面组件物理点宽换算固定 22pt 连续超椭圆圆角与 8pt 纤薄液态边缘，彻底消除四角弧线错位
+  const widgetWidthPt = (outW > outH * 1.4 || outH > outW * 1.02) ? 364 : 170;
+  const pt = outW / widgetWidthPt;
+  const radius = 22 * pt;
+  const bevel = 8.2 * pt;
+  const refractAmp = opts.refractPx * (pt / 2);
+  const rimGain = opts.rimPct / 100;
   const halfW = outW * 0.5;
   const halfH = outH * 0.5;
-  const boxW = halfW - radius;
-  const boxH = halfH - radius;
+  const boxW = Math.max(1, halfW - radius);
+  const boxH = Math.max(1, halfH - radius);
+
+  if (targetCanvas) {
+    targetCanvas.style.borderRadius = ((22 / widgetWidthPt) * 100).toFixed(2) + "% / " + ((radius / outH) * 100).toFixed(2) + "%";
+  }
 
   let lumaSum = 0;
   let lumaCount = 0;
 
-  const sampleChannel = (arr, fx, fy, ch) => {
-    const cx = fx < 0 ? 0 : (fx > swTotal - 1 ? swTotal - 1 : fx);
-    const cy = fy < 0 ? 0 : (fy > shTotal - 1 ? shTotal - 1 : fy);
+  // 双线性插值采样，消除边缘折射锯齿
+  const sampleBilinear = (arr, fx, fy, ch) => {
+    const cx = fx < 0 ? 0 : (fx > swTotal - 1.001 ? swTotal - 1.001 : fx);
+    const cy = fy < 0 ? 0 : (fy > shTotal - 1.001 ? shTotal - 1.001 : fy);
     const x0 = cx | 0;
     const y0 = cy | 0;
-    const idx = (y0 * swTotal + x0) * 4 + ch;
-    return arr[idx];
+    const tx = cx - x0;
+    const ty = cy - y0;
+    const i00 = (y0 * swTotal + x0) * 4 + ch;
+    const i10 = i00 + 4;
+    const i01 = i00 + swTotal * 4;
+    const i11 = i01 + 4;
+    const top = arr[i00] + (arr[i10] - arr[i00]) * tx;
+    const bot = arr[i01] + (arr[i11] - arr[i01]) * tx;
+    return top + (bot - top) * ty;
   };
 
   for (let y = 0; y < outH; y++) {
-    const py = y - halfH;
+    const py = y + 0.5 - halfH;
     const ay = Math.abs(py) - boxH;
     for (let x = 0; x < outW; x++) {
-      const px = x - halfW;
+      const px = x + 0.5 - halfW;
       const ax = Math.abs(px) - boxW;
 
-      // 圆角矩形有符号距离场 SDF（负值在内部，0 在边缘）
+      // Apple 连续曲率超椭圆 (p=4 Squircle) 有符号距离场，完美贴合 iOS 原生组件蒙版
       const qx = ax > 0 ? ax : 0;
       const qy = ay > 0 ? ay : 0;
-      const outDist = Math.hypot(qx, qy);
+      const qMax = qx > qy ? qx : qy;
+      let outDist = 0;
+      if (qMax > 0) {
+        const ux = qx / qMax;
+        const uy = qy / qMax;
+        outDist = qMax * Math.pow(ux * ux * ux * ux + uy * uy * uy * uy, 0.25);
+      }
       const inDist = Math.min(Math.max(ax, ay), 0);
       const sdf = outDist + inDist - radius;
-      const distFromEdge = -sdf;
+
+      // 关键修复：向边缘外侧连续钳制为 0（绝不回退到未折射分支），彻底杜绝四角分界断层线！
+      // 最终外轮廓完全交由 iOS WidgetKit 原生硬件超椭圆蒙版裁切，零双边、零错位。
+      const distInward = sdf >= 0 ? 0 : -sdf;
 
       let r, g, b;
       const baseX = x + pad;
       const baseY = y + pad;
 
-      if (refractAmp > 0 && distFromEdge > 0 && distFromEdge < bevel) {
-        // 曲面玻璃边缘透镜法线与三次平滑折射曲线
-        const t = 1 - distFromEdge / bevel;
+      if ((refractAmp > 0 || rimGain > 0) && distInward < bevel) {
+        const t = 1 - distInward / bevel;
         const curve = t * t * (3 - 2 * t);
+
+        // p=4 超椭圆解析法线 (qx^3, qy^3)，直边与圆角 C² 平滑过渡无折角
         let nx = 0, ny = 0;
-        if (ax > 0 || ay > 0) {
-          const len = outDist || 1;
-          nx = (px >= 0 ? qx : -qx) / len;
-          ny = (py >= 0 ? qy : -qy) / len;
+        if (qx > 0 || qy > 0) {
+          const gx = (qx / qMax) * (qx / qMax) * (qx / qMax);
+          const gy = (qy / qMax) * (qy / qMax) * (qy / qMax);
+          const glen = Math.hypot(gx, gy) || 1;
+          nx = (px >= 0 ? gx : -gx) / glen;
+          ny = (py >= 0 ? gy : -gy) / glen;
         } else if (ax > ay) {
           nx = px >= 0 ? 1 : -1;
         } else {
           ny = py >= 0 ? 1 : -1;
         }
 
-        // 水滴边缘向内放大折射 + 微弱棱镜色散 (RGB Dispersion)
-        const disp = curve * refractAmp;
-        r = sampleChannel(rawData, baseX - nx * disp * 0.86, baseY - ny * disp * 0.86, 0);
-        g = sampleChannel(rawData, baseX - nx * disp * 1.00, baseY - ny * disp * 1.00, 1);
-        b = sampleChannel(rawData, baseX - nx * disp * 1.15, baseY - ny * disp * 1.15, 2);
+        if (refractAmp > 0) {
+          const disp = curve * refractAmp;
+          r = sampleBilinear(rawData, baseX - nx * disp * 0.90, baseY - ny * disp * 0.90, 0);
+          g = sampleBilinear(rawData, baseX - nx * disp * 1.00, baseY - ny * disp * 1.00, 1);
+          b = sampleBilinear(rawData, baseX - nx * disp * 1.10, baseY - ny * disp * 1.10, 2);
+        } else {
+          const idx = (baseY * swTotal + baseX) * 4;
+          r = blurData[idx];
+          g = blurData[idx + 1];
+          b = blurData[idx + 2];
+        }
 
-        // 45° 左上光源菲涅尔立体玻璃倒角高光
-        const lightDot = (-nx * 0.72 - ny * 0.69);
-        const fresnel = Math.pow(t, 2.2) * (opts.rimPct / 100);
-        const spec = lightDot > 0 ? fresnel * lightDot * 105 : fresnel * (-lightDot) * 36;
-        r = Math.min(255, r + spec);
-        g = Math.min(255, g + spec);
-        b = Math.min(255, b + spec * 1.05);
+        if (rimGain > 0) {
+          // 紧贴最外沿 2-4pt 的细腻 45° 菲涅尔玻璃反光，不再产生厚重发白雾边
+          const lightDot = -nx * 0.72 - ny * 0.69;
+          const rimSharp = Math.pow(t, 3.4) * rimGain;
+          const spec = lightDot > 0 ? rimSharp * (14 + lightDot * 34) : rimSharp * (8 - lightDot * 16);
+          r = Math.min(255, r + spec);
+          g = Math.min(255, g + spec);
+          b = Math.min(255, b + spec * 1.04);
+        }
       } else {
         const idx = (baseY * swTotal + baseX) * 4;
         r = blurData[idx];
@@ -606,31 +642,10 @@ function renderLiquidGlassSlice(img, rect, opts, targetCanvas) {
 
   ctx.putImageData(outImg, 0, 0);
 
-  // 叠加细腻的 45° 斜向玻璃流光与超椭圆边缘镜面细线
-  const rimAlpha = (opts.rimPct / 100) * 0.62;
-  if (rimAlpha > 0.02) {
-    const sheen = ctx.createLinearGradient(0, 0, outW, outH);
-    sheen.addColorStop(0, "rgba(255,255,255," + (rimAlpha * 0.22).toFixed(3) + ")");
-    sheen.addColorStop(0.45, "rgba(255,255,255,0.01)");
-    sheen.addColorStop(1, "rgba(255,255,255," + (rimAlpha * 0.12).toFixed(3) + ")");
-    ctx.fillStyle = sheen;
-    ctx.fillRect(0, 0, outW, outH);
-
-    ctx.save();
-    roundRectPath(ctx, 1.2, 1.2, outW - 2.4, outH - 2.4, radius);
-    const borderGrad = ctx.createLinearGradient(0, 0, outW, outH);
-    borderGrad.addColorStop(0, "rgba(255,255,255," + Math.min(0.9, rimAlpha * 1.15).toFixed(3) + ")");
-    borderGrad.addColorStop(0.5, "rgba(255,255,255," + (rimAlpha * 0.22).toFixed(3) + ")");
-    borderGrad.addColorStop(1, "rgba(255,255,255," + (rimAlpha * 0.65).toFixed(3) + ")");
-    ctx.strokeStyle = borderGrad;
-    ctx.lineWidth = 2.2;
-    ctx.stroke();
-    ctx.restore();
-  }
-
+  // 不再手绘任何内嵌圆角描边线 (roundRectPath stroke)，完全交由 iOS 原生超椭圆裁切，边缘 100% 干净贴合
   const avgLuma = lumaCount ? lumaSum / lumaCount : 90;
   return {
-    dataUri: canvas.toDataURL("image/jpeg", 0.86),
+    dataUri: canvas.toDataURL("image/jpeg", 0.88),
     lumaState: avgLuma > 162 ? "bright" : "dark"
   };
 }
@@ -752,17 +767,17 @@ document.getElementById("presetRow").addEventListener("click", (e) => {
   preset = btn.dataset.preset;
   document.querySelectorAll("#presetRow .seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
   if (preset === "droplet") {
-    document.getElementById("refractInput").value = 15;
-    document.getElementById("blurInput").value = 1;
-    document.getElementById("rimInput").value = 68;
+    document.getElementById("refractInput").value = 7;
+    document.getElementById("blurInput").value = 0;
+    document.getElementById("rimInput").value = 38;
   } else if (preset === "frosted") {
-    document.getElementById("refractInput").value = 18;
-    document.getElementById("blurInput").value = 9;
-    document.getElementById("rimInput").value = 78;
+    document.getElementById("refractInput").value = 9;
+    document.getElementById("blurInput").value = 7;
+    document.getElementById("rimInput").value = 45;
   } else {
     document.getElementById("refractInput").value = 0;
     document.getElementById("blurInput").value = 0;
-    document.getElementById("rimInput").value = 28;
+    document.getElementById("rimInput").value = 0;
   }
   syncSliderLabels();
   updatePreview();
@@ -1171,7 +1186,7 @@ function renderSmall(m, G) {
             spacer(),
             m.proxy.colo ? txt(m.proxy.colo, 10, G.cyan, "bold") : null
           ]),
-          row([txt(m.proxy.ip, 11.5, G.sub, "semibold", { minScale: 0.65 }), spacer()]),
+          row([txt(m.proxy.ip, 11.5, G.sub, "semibold", { minScale: m.proxy.ip.length > 20 ? 0.45 : 0.65 }), spacer()]),
           row([
             txt([m.proxy.asn, m.proxy.org].filter(Boolean).join(" · ") || m.policyLabel, 10, G.muted, "medium", {
               minScale: 0.72
@@ -1250,7 +1265,7 @@ function renderMedium(m, G) {
                 spacer(),
                 { type: "image", src: ringUri, width: 26, height: 26 }
               ]),
-              row([txt(m.proxy.ip, 12, G.sub, "bold", { minScale: 0.65 }), spacer()]),
+              row([txt(m.proxy.ip, 12, G.sub, "bold", { minScale: m.proxy.ip.length > 20 ? 0.48 : 0.65 }), spacer()]),
               spacer(),
               row([
                 txt([m.proxy.asn, m.proxy.org].filter(Boolean).join(" · "), 10, G.muted, "medium", {
@@ -1365,7 +1380,7 @@ function renderLarge(m, G, isXL) {
                 spacer(),
                 { type: "image", src: ringUri, width: 24, height: 24 }
               ]),
-              row([txt(m.proxy.ip, 13, G.ink, "bold", { minScale: 0.68 }), spacer()]),
+              row([txt(m.proxy.ip, 13, G.ink, "bold", { minScale: m.proxy.ip.length > 20 ? 0.48 : 0.68 }), spacer()]),
               spacer(),
               kvLine(G, "运营商", [m.proxy.asn, m.proxy.org].filter(Boolean).join(" ") || "--"),
               kvLine(G, "边缘点", [m.proxy.colo || "Auto", fmtMs(m.proxy.ms)].join(" · "))
