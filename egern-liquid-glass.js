@@ -1,12 +1,12 @@
 /**
- * Aura Glass v4 — 彩色桌面模式专用 iOS 26 / iOS 27 无卡片液态玻璃小组件 (Egern 模块)
+ * Aura Glass v5 — 彩色桌面模式专用 iOS 26 / iOS 27 晶体液态玻璃小组件 (Egern 模块)
  *
  * 设计理念：
- * - 整块小组件即是一整片完整的液态玻璃（Liquid Glass），彻底摒弃发灰生硬的内嵌圆角卡片与胶囊框；
- * - 内部采用以文字为主的排版层级 + 0.5pt 极细渐隐蚀刻玻璃线条分区，让通透壁纸折射与信息本身成为主角；
+ * - 整块小组件即是一整片带有 3D 物理厚度与双对角菲涅尔高光的液态晶体玻璃（Liquid Glass）；
+ * - 彻底摒弃发灰生硬的内嵌圆角卡片与胶囊框，内部采用以文字为主的排版 + 0.5pt 蚀刻玻璃细线分区；
  * - 内置免服务器本地 Safari 液态玻璃工作台 (http://httpforever.com/aura-glass)：
- *   由 Egern http_request 本地拦截响应，照片 100% 留在手机本地；支持全系 iPhone 分辨率自动识别、
- *   22pt 连续曲率超椭圆 (p=4 Squircle) 边缘曲面透镜折射位移、玻璃表面轻盈光学光泽与 45° 菲涅尔高光边。
+ *   照片 100% 留在手机本地处理；集成 22pt 连续曲率超椭圆 (p=4 Squircle) 曲面透镜强折射、
+ *   玻璃内壁暗折射厚度环、双对角 1.1pt 锐利高光边、高饱和丝滑柔焦与整片晶体表面光泽。
  */
 
 const STUDIO_URL = "http://httpforever.com/aura-glass";
@@ -361,30 +361,30 @@ function buildStudioHtml(currentMeta) {
   </div>
 
   <div class="card">
-    <div class="step-title"><span>3. iOS 26/27 液态玻璃光学折射</span></div>
+    <div class="step-title"><span>3. iOS 26/27 液态晶体玻璃光学材质</span></div>
     <div class="seg-row" id="presetRow">
-      <div class="seg-btn active" data-preset="droplet">💧 清透液态玻璃</div>
+      <div class="seg-btn active" data-preset="crystal">💎 液态晶体玻璃</div>
+      <div class="seg-btn" data-preset="droplet">💧 清透水滴玻璃</div>
       <div class="seg-btn" data-preset="clear">✨ 极致通透薄边</div>
-      <div class="seg-btn" data-preset="frosted">🌫️ 柔和凝霜液态</div>
       <div class="seg-btn" data-preset="seamless">🪟 无缝隐形底</div>
     </div>
     <div class="slider-row">
       <span class="lbl">边缘透镜折射</span>
-      <input type="range" id="refractInput" min="0" max="18" value="8">
-      <span class="val" id="refractVal">8</span>
+      <input type="range" id="refractInput" min="0" max="20" value="13">
+      <span class="val" id="refractVal">13</span>
     </div>
     <div class="slider-row">
-      <span class="lbl">玻璃光学柔化</span>
-      <input type="range" id="blurInput" min="0" max="18" value="2">
-      <span class="val" id="blurVal">2px</span>
+      <span class="lbl">丝滑景深柔焦</span>
+      <input type="range" id="blurInput" min="0" max="18" value="9">
+      <span class="val" id="blurVal">9px</span>
     </div>
     <div class="slider-row">
-      <span class="lbl">玻璃光泽高光</span>
-      <input type="range" id="rimInput" min="0" max="100" value="46">
-      <span class="val" id="rimVal">46%</span>
+      <span class="lbl">玻璃厚度高光</span>
+      <input type="range" id="rimInput" min="0" max="100" value="72">
+      <span class="val" id="rimVal">72%</span>
     </div>
     <div class="preview-wrap">
-      <div class="hint" style="margin-bottom:8px;">实时液态玻璃预览（无内卡片，由极细玻璃线分区，直接呈现整块晶透玻璃质感）：</div>
+      <div class="hint" style="margin-bottom:8px;">实时液态晶体玻璃预览（双对角锐利高光边 + 玻璃厚度暗折射环 + 高饱和景深柔焦）：</div>
       <canvas id="previewCanvas" width="680" height="318"></canvas>
     </div>
   </div>
@@ -436,7 +436,7 @@ let chosenDefaults = {
   large: "large_top",
   small: "small_top_left"
 };
-let preset = "droplet";
+let preset = "crystal";
 
 function getGridSpec(w, h) {
   const entry = PHONE_SPECS[String(h)];
@@ -478,7 +478,7 @@ function getSlotRect(grid, slotId, yShift) {
   return map[slotId];
 }
 
-// 核心：自研 iOS 26 / 27 超椭圆曲面液态玻璃折射像素着色器
+// 核心：自研 iOS 26 / 27 物理厚度液态晶体玻璃像素着色器（双对角高光 + 内壁暗折射环 + 高饱和丝滑柔焦）
 function renderLiquidGlassSlice(img, rect, opts, targetCanvas) {
   const maxW = rect.w > rect.h ? 720 : (rect.h > rect.w * 1.1 ? 680 : 360);
   const scale = Math.min(1, maxW / rect.w);
@@ -490,8 +490,8 @@ function renderLiquidGlassSlice(img, rect, opts, targetCanvas) {
   canvas.height = outH;
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
 
-  // 采样外扩边距，供曲面边缘折射向四周取色
-  const pad = 28;
+  // 采样外扩边距，供曲面边缘强折射向四周取色
+  const pad = 32;
   const srcCanvas = document.createElement("canvas");
   srcCanvas.width = outW + pad * 2;
   srcCanvas.height = outH + pad * 2;
@@ -503,26 +503,33 @@ function renderLiquidGlassSlice(img, rect, opts, targetCanvas) {
   const sh = rect.h + (pad * 2) / scale;
   sctx.drawImage(img, sx, sy, sw, sh, 0, 0, srcCanvas.width, srcCanvas.height);
 
-  // 可选柔焦层（使用双通道降采样盒式平滑以兼容 iOS Safari Canvas，不依赖 ctx.filter）
+  // 丝滑多级景深柔焦（兼容全系 iOS Safari Canvas，不依赖 ctx.filter）
+  // 中心使用完整柔焦层，边缘曲面折射使用轻柔焦层以呈现真实玻璃棱镜拉扯质感
   let interiorCanvas = srcCanvas;
+  let rimCanvas = srcCanvas;
   if (opts.blurPx > 0) {
-    interiorCanvas = boxBlurCanvas(srcCanvas, opts.blurPx);
+    interiorCanvas = smoothBlurCanvas(srcCanvas, opts.blurPx);
+    rimCanvas = opts.blurPx > 2 ? smoothBlurCanvas(srcCanvas, Math.max(1.4, opts.blurPx * 0.24)) : srcCanvas;
   }
 
-  const rawData = sctx.getImageData(0, 0, srcCanvas.width, srcCanvas.height).data;
+  const rimData = rimCanvas.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, srcCanvas.width, srcCanvas.height).data;
   const blurData = interiorCanvas.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, srcCanvas.width, srcCanvas.height).data;
   const outImg = ctx.createImageData(outW, outH);
   const dst = outImg.data;
 
   const swTotal = srcCanvas.width;
   const shTotal = srcCanvas.height;
-  // 按真实 iOS 桌面组件物理点宽换算固定 22pt 连续超椭圆圆角与 8pt 纤薄液态边缘，彻底消除四角弧线错位
+  // 按真实 iOS 桌面组件物理点宽换算固定 22pt 连续超椭圆圆角与 14.5pt 立体弯曲液态玻璃边带
   const widgetWidthPt = (outW > outH * 1.4 || outH > outW * 1.02) ? 364 : 170;
   const pt = outW / widgetWidthPt;
   const radius = 22 * pt;
-  const bevel = 8.2 * pt;
+  const bevel = 14.5 * pt;
   const refractAmp = opts.refractPx * (pt / 2);
   const rimGain = opts.rimPct / 100;
+  // Apple 风格高饱和通透度增益，防止背景柔焦后发灰浑浊
+  const satBoost = (opts.blurPx > 0 || rimGain > 0)
+    ? 1 + 0.16 * Math.min(1, rimGain * 0.85 + opts.blurPx / 16)
+    : 1;
   const halfW = outW * 0.5;
   const halfH = outH * 0.5;
   const boxW = Math.max(1, halfW - radius);
@@ -572,19 +579,19 @@ function renderLiquidGlassSlice(img, rect, opts, targetCanvas) {
       const inDist = Math.min(Math.max(ax, ay), 0);
       const sdf = outDist + inDist - radius;
 
-      // 关键修复：向边缘外侧连续钳制为 0（绝不回退到未折射分支），彻底杜绝四角分界断层线！
-      // 最终外轮廓完全交由 iOS WidgetKit 原生硬件超椭圆蒙版裁切，零双边、零错位。
+      // 向边缘外侧连续钳制为 0（绝不回退到未折射分支），彻底杜绝四角分界断层线
       const distInward = sdf >= 0 ? 0 : -sdf;
 
       let r, g, b;
       const baseX = x + pad;
       const baseY = y + pad;
+      const baseIdx = (baseY * swTotal + baseX) * 4;
 
       if ((refractAmp > 0 || rimGain > 0) && distInward < bevel) {
         const t = 1 - distInward / bevel;
         const curve = t * t * (3 - 2 * t);
 
-        // p=4 超椭圆解析法线 (qx^3, qy^3)，直边与圆角 C² 平滑过渡无折角
+        // p=4 超椭圆解析法线 (qx^3, qy^3)，直边与圆角 C² 平滑过渡
         let nx = 0, ny = 0;
         if (qx > 0 || qy > 0) {
           const gx = (qx / qMax) * (qx / qMax) * (qx / qMax);
@@ -598,44 +605,75 @@ function renderLiquidGlassSlice(img, rect, opts, targetCanvas) {
           ny = py >= 0 ? 1 : -1;
         }
 
+        const br = blurData[baseIdx];
+        const bg = blurData[baseIdx + 1];
+        const bb = blurData[baseIdx + 2];
+
         if (refractAmp > 0) {
-          const disp = curve * refractAmp;
-          r = sampleBilinear(rawData, baseX - nx * disp * 0.90, baseY - ny * disp * 0.90, 0);
-          g = sampleBilinear(rawData, baseX - nx * disp * 1.00, baseY - ny * disp * 1.00, 1);
-          b = sampleBilinear(rawData, baseX - nx * disp * 1.10, baseY - ny * disp * 1.10, 2);
+          const disp = Math.pow(t, 1.6) * refractAmp;
+          const rr = sampleBilinear(rimData, baseX - nx * disp * 0.86, baseY - ny * disp * 0.86, 0);
+          const rg = sampleBilinear(rimData, baseX - nx * disp * 1.00, baseY - ny * disp * 1.00, 1);
+          const rb = sampleBilinear(rimData, baseX - nx * disp * 1.14, baseY - ny * disp * 1.14, 2);
+          const rimMix = Math.pow(curve, 1.1);
+          r = br + (rr - br) * rimMix;
+          g = bg + (rg - bg) * rimMix;
+          b = bb + (rb - bb) * rimMix;
         } else {
-          const idx = (baseY * swTotal + baseX) * 4;
-          r = blurData[idx];
-          g = blurData[idx + 1];
-          b = blurData[idx + 2];
+          r = br;
+          g = bg;
+          b = bb;
+        }
+
+        if (satBoost !== 1) {
+          const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+          r = Math.max(0, Math.min(255, lum + (r - lum) * satBoost));
+          g = Math.max(0, Math.min(255, lum + (g - lum) * satBoost));
+          b = Math.max(0, Math.min(255, lum + (b - lum) * satBoost));
         }
 
         if (rimGain > 0) {
-          // 紧贴最外沿的细腻 45° 菲涅尔液态玻璃反光与底部冷色回光
-          const lightDot = -nx * 0.72 - ny * 0.69;
-          const rimSharp = Math.pow(t, 3.5) * rimGain;
-          const spec = lightDot > 0 ? rimSharp * (15 + lightDot * 38) : rimSharp * (8 - lightDot * 18);
+          // 双对角菲涅尔高光模型：左上角与右下角呈现晶莹玻璃高光，右上/左下呈现立体玻璃内折厚度
+          const diagAlign = (nx + ny) * 0.7071;
+          const diagSpec = diagAlign * diagAlign;
+          const topBias = ny < 0 ? -ny * 0.22 : 0;
+
+          // 物理玻璃厚度暗折射环（位于高光内侧 ~4pt 处，赋予整块玻璃真实 3D 厚度感）
+          const innerBand = Math.exp(-Math.pow((distInward - 4.0 * pt) / (3.3 * pt), 2));
+          const darkDepth = innerBand * rimGain * (0.17 + 0.11 * (1 - diagSpec));
+          r *= 1 - darkDepth;
+          g *= 1 - darkDepth;
+          b *= 1 - darkDepth * 0.96;
+
+          // 最外沿 1.1pt 锐利晶体高光边 + 柔和内扩散光晕
+          const rimRazor = Math.exp(-Math.pow(distInward / (1.12 * pt), 1.9));
+          const rimSoft = Math.pow(t, 3.2);
+          const spec = rimGain * (rimRazor * (38 + 112 * diagSpec + 24 * topBias) + rimSoft * (5 + 18 * diagSpec));
           r = Math.min(255, r + spec);
           g = Math.min(255, g + spec * 1.01);
-          b = Math.min(255, b + spec * 1.05);
+          b = Math.min(255, b + spec * 1.04);
         }
       } else {
-        const idx = (baseY * swTotal + baseX) * 4;
-        r = blurData[idx];
-        g = blurData[idx + 1];
-        b = blurData[idx + 2];
+        r = blurData[baseIdx];
+        g = blurData[baseIdx + 1];
+        b = blurData[baseIdx + 2];
+        if (satBoost !== 1) {
+          const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+          r = Math.max(0, Math.min(255, lum + (r - lum) * satBoost));
+          g = Math.max(0, Math.min(255, lum + (g - lum) * satBoost));
+          b = Math.max(0, Math.min(255, lum + (b - lum) * satBoost));
+        }
       }
 
-      // 整片液态玻璃表面的轻盈斜向光学光泽（让中心区域也具有真实弯曲玻璃质感，绝不发灰浑浊）
+      // 整片液态晶体表面的轻盈斜向光学光泽与底部回光
       if (rimGain > 0) {
         const ux = x / outW;
         const uy = y / outH;
-        const diag = Math.max(0, 1 - (ux * 0.68 + uy * 0.92));
-        const sheen = Math.pow(diag, 2.2) * rimGain * 16;
-        const botBounce = Math.pow(Math.max(0, (ux + uy - 1.15) * 0.9), 2.0) * rimGain * 8;
-        r = Math.min(255, r + sheen + botBounce * 0.9);
+        const diag = Math.max(0, 1 - (ux * 0.65 + uy * 0.95));
+        const sheen = Math.pow(diag, 2.2) * rimGain * 12;
+        const botBounce = Math.pow(Math.max(0, (ux + uy - 1.18) * 0.95), 2.0) * rimGain * 8;
+        r = Math.min(255, r + sheen + botBounce * 0.92);
         g = Math.min(255, g + sheen * 1.01 + botBounce);
-        b = Math.min(255, b + sheen * 1.04 + botBounce * 1.15);
+        b = Math.min(255, b + sheen * 1.04 + botBounce * 1.12);
       }
 
       if ((x & 3) === 0 && (y & 3) === 0) {
@@ -653,39 +691,42 @@ function renderLiquidGlassSlice(img, rect, opts, targetCanvas) {
 
   ctx.putImageData(outImg, 0, 0);
 
-  // 不再手绘任何内嵌圆角描边线 (roundRectPath stroke)，完全交由 iOS 原生超椭圆裁切，边缘 100% 干净贴合
   const avgLuma = lumaCount ? lumaSum / lumaCount : 90;
   return {
-    dataUri: canvas.toDataURL("image/jpeg", 0.88),
-    lumaState: avgLuma > 162 ? "bright" : "dark"
+    dataUri: canvas.toDataURL("image/jpeg", 0.92),
+    lumaState: avgLuma > 164 ? "bright" : "dark"
   };
 }
 
-// 兼容 iOS Safari 的高性能平滑柔化（iOS Safari 2D Canvas 不支持 ctx.filter='blur()'）
-function boxBlurCanvas(sourceCanvas, radiusPx) {
+// 兼容 iOS Safari 的硬件加速多级渐进高斯风格柔焦（奶油般顺滑、零锯齿块状感）
+function smoothBlurCanvas(sourceCanvas, radiusPx) {
   const w = sourceCanvas.width;
   const h = sourceCanvas.height;
-  const factor = Math.max(1.25, 1 + radiusPx * 0.38);
-  const sw = Math.max(16, Math.round(w / factor));
-  const sh = Math.max(16, Math.round(h / factor));
-
-  const pass = (src, tw, th) => {
+  const scaleCanvas = (src, tw, th) => {
     const c = document.createElement("canvas");
-    c.width = tw;
-    c.height = th;
+    c.width = Math.max(12, Math.round(tw));
+    c.height = Math.max(12, Math.round(th));
     const cctx = c.getContext("2d");
     cctx.imageSmoothingEnabled = true;
     cctx.imageSmoothingQuality = "high";
-    cctx.drawImage(src, 0, 0, src.width, src.height, 0, 0, tw, th);
+    cctx.drawImage(src, 0, 0, src.width, src.height, 0, 0, c.width, c.height);
     return c;
   };
 
-  let cur = pass(sourceCanvas, sw, sh);
-  cur = pass(cur, w, h);
-  if (radiusPx >= 5) {
-    const sw2 = Math.max(16, Math.round(w / (factor * 0.85)));
-    const sh2 = Math.max(16, Math.round(h / (factor * 0.85)));
-    cur = pass(pass(cur, sw2, sh2), w, h);
+  const totalFactor = Math.max(1.3, 1 + radiusPx * 0.62);
+  let cur = sourceCanvas;
+  if (totalFactor > 2.4) {
+    const mid = Math.sqrt(totalFactor);
+    cur = scaleCanvas(cur, w / mid, h / mid);
+    cur = scaleCanvas(cur, w / totalFactor, h / totalFactor);
+    // 轻微二次平滑迭代消除降采样振铃
+    cur = scaleCanvas(cur, (w / totalFactor) * 1.25, (h / totalFactor) * 1.25);
+    cur = scaleCanvas(cur, w / totalFactor, h / totalFactor);
+    cur = scaleCanvas(cur, w / mid, h / mid);
+    cur = scaleCanvas(cur, w, h);
+  } else {
+    cur = scaleCanvas(cur, w / totalFactor, h / totalFactor);
+    cur = scaleCanvas(cur, w, h);
   }
   return cur;
 }
@@ -780,18 +821,18 @@ document.getElementById("presetRow").addEventListener("click", (e) => {
   if (!btn) return;
   preset = btn.dataset.preset;
   document.querySelectorAll("#presetRow .seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
-  if (preset === "droplet") {
-    document.getElementById("refractInput").value = 8;
-    document.getElementById("blurInput").value = 2;
-    document.getElementById("rimInput").value = 46;
+  if (preset === "crystal") {
+    document.getElementById("refractInput").value = 13;
+    document.getElementById("blurInput").value = 9;
+    document.getElementById("rimInput").value = 72;
+  } else if (preset === "droplet") {
+    document.getElementById("refractInput").value = 10;
+    document.getElementById("blurInput").value = 3;
+    document.getElementById("rimInput").value = 58;
   } else if (preset === "clear") {
     document.getElementById("refractInput").value = 7;
     document.getElementById("blurInput").value = 0;
-    document.getElementById("rimInput").value = 40;
-  } else if (preset === "frosted") {
-    document.getElementById("refractInput").value = 10;
-    document.getElementById("blurInput").value = 8;
-    document.getElementById("rimInput").value = 52;
+    document.getElementById("rimInput").value = 42;
   } else {
     document.getElementById("refractInput").value = 0;
     document.getElementById("blurInput").value = 0;
@@ -1134,7 +1175,7 @@ function createGlassPalette(tint, wallLuma) {
       : null,
     // 0.5pt 蚀刻玻璃极细分区线颜色与峰值不透明度
     lineHex: isBright ? "#0F172A" : "#FFFFFF",
-    linePeak: isBright ? 0.24 : 0.34,
+    linePeak: isBright ? 0.24 : 0.38,
     ink: isBright ? "#0B1324" : "#FFFFFF",
     sub: isBright ? "#0F172AD9" : "#FFFFFFDC",
     muted: isBright ? "#0F172A90" : "#FFFFFF96",
@@ -1689,11 +1730,11 @@ function buildRingSvgUri(score, isBright) {
   const track = isBright ? "rgba(15,23,42,0.16)" : "rgba(255,255,255,0.22)";
   const numFill = isBright ? "#0B1324" : "#FFFFFF";
 
-  // 内部 100% 透明无实色填底，仅留纤细光环与数字悬浮在液态玻璃上
+  // 内部 100% 透明无实色填底，仅留纤细光环与数字悬浮在液态晶体玻璃上
   const svg =
     `<svg xmlns="http://www.w3.org/2000/svg" width="126" height="126" viewBox="0 0 42 42">` +
-    `<circle cx="21" cy="21" r="${r}" fill="none" stroke="${track}" stroke-width="2.4"/>` +
-    `<circle cx="21" cy="21" r="${r}" fill="none" stroke="${color}" stroke-width="2.4" stroke-linecap="round" ` +
+    `<circle cx="21" cy="21" r="${r}" fill="none" stroke="${track}" stroke-width="2.6"/>` +
+    `<circle cx="21" cy="21" r="${r}" fill="none" stroke="${color}" stroke-width="2.6" stroke-linecap="round" ` +
     `stroke-dasharray="${dash} ${rest}" transform="rotate(-90 21 21)"/>` +
     `<text x="21" y="24.6" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,sans-serif" font-size="11" font-weight="700" fill="${numFill}">${val}</text>` +
     `</svg>`;
