@@ -1,5 +1,5 @@
 name: "💧 Aura Glass · 液态玻璃透视组件"
-description: "保持 iOS 彩色桌面图标模式，通过内置本地光学工作台 (http://httpforever.com/aura-glass) 生成带超椭圆曲面边缘折射与菲涅尔高光的 iOS 26/27 液态玻璃透明小组件。"
+description: "保持 iOS 彩色桌面图标模式，无内嵌卡片框，以极简文字排版与 0.5pt 蚀刻玻璃细线分区，呈现一整片通透的 iOS 26/27 液态玻璃质感。"
 author: "AuraGlass"
 homepage: "https://github.com/Suwuuu/egern-liquid-glass"
 open_url: "http://httpforever.com/aura-glass"
@@ -22,13 +22,13 @@ env_schema:
       - "bottom_left"
       - "bottom_right"
   GLASS_TINT:
-    name: "内层卡片玻璃质感"
-    description: "crystal 晶透微浮雕（默认） / frameless 无内框纯透明悬浮 / aurora 极光微折射"
-    default_value: "crystal"
+    name: "内部排版分区风格"
+    description: "hairline 0.5pt 极细玻璃线分区（推荐 · 无卡片） / pure 纯文字无框无分区线 / tint 极细线 + 轻透全画布底光"
+    default_value: "hairline"
     options:
-      - "crystal"
-      - "frameless"
-      - "aurora"
+      - "hairline"
+      - "pure"
+      - "tint"
   PROXY_POLICY:
     name: "代理探测策略组"
     description: "可选：指定全球出口探测使用的策略组名称（如 Proxy），留空则跟随 Egern 当前分流规则"
@@ -51,20 +51,20 @@ env_schema:
       - "60"
   WIDGET_TITLE:
     name: "大号组件标题"
-    description: "显示在大号组件左上角悬浮玻璃胶囊中的标题文字"
+    description: "显示在大号组件左上角的标题文字"
     default_value: "Aura Glass"
 
 scriptings:
   - http_request:
       name: "aura-liquid-glass-studio"
       match: "^http://(httpforever\\.com|example\\.com)/aura-glass"
-      script_url: "https://cdn.jsdelivr.net/gh/Suwuuu/egern-liquid-glass@f381b88edf1c834e5f5815f00120c9f8473af454/egern-liquid-glass.js"
+      script_url: "https://cdn.jsdelivr.net/gh/Suwuuu/egern-liquid-glass@3e942927ab2861a2d462e3bc2aa44b48b5a1eba1/egern-liquid-glass.js"
       body_required: true
       max_size: 8388608
       timeout: 30
   - generic:
       name: "aura-liquid-glass-script"
-      script_url: "https://cdn.jsdelivr.net/gh/Suwuuu/egern-liquid-glass@f381b88edf1c834e5f5815f00120c9f8473af454/egern-liquid-glass.js"
+      script_url: "https://cdn.jsdelivr.net/gh/Suwuuu/egern-liquid-glass@3e942927ab2861a2d462e3bc2aa44b48b5a1eba1/egern-liquid-glass.js"
       update_interval: 60
       timeout: 15
 
