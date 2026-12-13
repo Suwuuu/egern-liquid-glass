@@ -1,11 +1,8 @@
 name: "💧 Aura Glass · 液态玻璃透视组件"
-description: "专为 iOS 26 / iOS 27 原生 Liquid Glass 打造的全透明折射小组件。通过零不透明度根容器透出系统硬件级实时壁纸折射材质，支持小/中/大/超大及锁屏全尺寸。"
+description: "专为 iOS 26 / iOS 27 原生 Liquid Glass 打造的全透明折射小组件，支持小/中/大/超大及锁屏全尺寸。"
 author: "AuraGlass"
 homepage: "https://github.com/Suwuuu/egern-liquid-glass"
 icon: "drop.halffull"
-
-compat_arguments:
-  SCRIPT_URL: "https://raw.githubusercontent.com/Suwuuu/egern-liquid-glass/main/egern-liquid-glass.js"
 
 env_schema:
   GLASS_TINT:
@@ -44,9 +41,9 @@ env_schema:
 scriptings:
   - generic:
       name: "aura-liquid-glass-script"
-      script_url: "{{{SCRIPT_URL}}}"
-      timeout: 25
-      update_interval: 86400
+      script_url: "https://cdn.jsdelivr.net/gh/Suwuuu/egern-liquid-glass@3897896822f17af998f5c41b171cfed8cd509397/egern-liquid-glass.js"
+      update_interval: 300
+      timeout: 15
 
 widgets:
   - name: "Aura Glass · 液态玻璃"
