@@ -1,12 +1,28 @@
 name: "💧 Aura Glass · 液态玻璃透视组件"
-description: "专为 iOS 26 / iOS 27 原生 Liquid Glass 打造的全透明折射小组件，支持小/中/大/超大及锁屏全尺寸。"
+description: "保持 iOS 彩色桌面图标模式，通过内置本地光学工作台 (http://httpforever.com/aura-glass) 生成带超椭圆曲面边缘折射与菲涅尔高光的 iOS 26/27 液态玻璃透明小组件。"
 author: "AuraGlass"
 homepage: "https://github.com/Suwuuu/egern-liquid-glass"
+open_url: "http://httpforever.com/aura-glass"
 icon: "drop.halffull"
 
 env_schema:
+  WIDGET_POSITION:
+    name: "组件在桌面的位置"
+    description: "auto 跟随网页工作台所选位置；移动小组件后也可在此直接切换位置而无需重传壁纸"
+    default_value: "auto"
+    options:
+      - "auto"
+      - "top"
+      - "middle"
+      - "bottom"
+      - "top_left"
+      - "top_right"
+      - "middle_left"
+      - "middle_right"
+      - "bottom_left"
+      - "bottom_right"
   GLASS_TINT:
-    name: "液态玻璃光学质感"
+    name: "内层卡片玻璃质感"
     description: "crystal 晶透微浮雕（默认） / frameless 无内框纯透明悬浮 / aurora 极光微折射"
     default_value: "crystal"
     options:
@@ -39,9 +55,16 @@ env_schema:
     default_value: "Aura Glass"
 
 scriptings:
+  - http_request:
+      name: "aura-liquid-glass-studio"
+      match: "^http://(httpforever\\.com|example\\.com)/aura-glass"
+      script_url: "https://cdn.jsdelivr.net/gh/Suwuuu/egern-liquid-glass@5d020ca7381a8e0cd59d28c048ff462c59e16097/egern-liquid-glass.js"
+      body_required: true
+      max_size: 8388608
+      timeout: 30
   - generic:
       name: "aura-liquid-glass-script"
-      script_url: "https://cdn.jsdelivr.net/gh/Suwuuu/egern-liquid-glass@dde80b349d645f04a670c181cecd9f97360f10ca/egern-liquid-glass.js"
+      script_url: "https://cdn.jsdelivr.net/gh/Suwuuu/egern-liquid-glass@5d020ca7381a8e0cd59d28c048ff462c59e16097/egern-liquid-glass.js"
       update_interval: 60
       timeout: 15
 
