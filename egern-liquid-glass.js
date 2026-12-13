@@ -1,15 +1,20 @@
 /**
- * Aura Glass — iOS 26 / iOS 27 原生液态玻璃小组件 (Egern 专用真机兼容版)
+ * Aura Glass v3 — 彩色桌面模式专用 iOS 26 / iOS 27 液态玻璃小组件 (Egern 模块)
  *
- * 针对真机透明玻璃与灰屏的稳定性保障：
- * 1. 根容器 (type: "widget") 完全不声明 backgroundColor 与 backgroundGradient ——
- *    在 WidgetKit 中显式传入 Color.clear (#00000000) 会在默认模式下退化为纯黑/深色实心底，
- *    唯有完全省略根背景属性，Egern 才会交由 iOS 26/27 系统宿主渲染原生液态玻璃材质；
- * 2. 内层卡片采用真机验证的起止同色 backgroundGradient 半透明层（并提供 frameless 纯悬浮无框模式）；
- * 3. 全局 1.9 秒硬超时保护 (Promise.race) + 顶层 try/catch 兜底，杜绝首屏快照超时灰屏。
+ * 为什么在 iOS「彩色桌面（默认图标模式）」下必须配合壁纸切片 + 光学着色器：
+ * - iOS WidgetKit 在「彩色/默认模式」下禁止任何第三方小组件读取底层实时壁纸，不设背景图时系统强制垫深色/浅色实心底板。
+ * - 本脚本完全从零自研了两部分：
+ *   1. 内置免服务器本地 Safari 液态玻璃工作台 (http://example.com/aura-glass)：
+ *      由 Egern http_request 本地拦截响应，照片 100% 留在手机本地；支持全系 iPhone 分辨率自动识别、
+ *      超椭圆边缘曲面透镜折射位移 (Meniscus SDF Refraction + 微色散)、可调柔焦雾度与 45° 菲涅尔镜面高光边；
+ *   2. 小组件渲染引擎：从 ctx.storage 读取对应桌面坐标的液态玻璃壁纸切片设为根 backgroundImage，
+ *      并根据该区域壁纸真实亮度自动切换深/浅色高对比文字，在保持彩色桌面图标的同时呈现原生级液态玻璃通透感。
  */
 
-const STORAGE_KEY = "aura_liquid_glass_state_v2";
+const STUDIO_URL = "http://httpforever.com/aura-glass";
+const TELEMETRY_KEY = "aura_liquid_glass_telemetry_v3";
+const BG_META_KEY = "aura_glass_bg_meta_v3";
+const BG_SLOT_PREFIX = "aura_glass_slot_v3_";
 const MAX_POINTS = 10;
 
 const REGION_ZH = {
@@ -33,6 +38,12 @@ const REGION_ZH = {
 };
 
 export default async function (ctx) {
+  // 1. 当作为 http_request 脚本触发时，提供本地 Safari 液态玻璃壁纸工作台
+  if (ctx && ctx.request) {
+    return await handleStudioHttpRequest(ctx);
+  }
+
+  // 2. 当作为 generic 小组件脚本触发时，渲染液态玻璃小组件
   try {
     return await buildAuraGlassWidget(ctx || {});
   } catch (err) {
@@ -40,22 +51,825 @@ export default async function (ctx) {
   }
 }
 
+/* ============================================================================
+ * PART A: 本地 Safari 液态玻璃光学工作台 (http://example.com/aura-glass)
+ * ========================================================================== */
+
+async function handleStudioHttpRequest(ctx) {
+  const reqUrl = String(ctx.request.url || "");
+  const method = String(ctx.request.method || "GET").toUpperCase();
+
+  if (method === "OPTIONS") {
+    return ctx.respond({
+      status: 204,
+      headers: {
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type"
+      }
+    });
+  }
+
+  if (method === "POST" && reqUrl.includes("/aura-glass/save")) {
+    try {
+      const body = await ctx.request.json();
+      const slots = (body && body.slots) || {};
+      const savedNames = [];
+
+      for (const key of Object.keys(slots)) {
+        const uri = slots[key];
+        if (typeof uri === "string" && uri.startsWith("data:image/")) {
+          ctx.storage.set(BG_SLOT_PREFIX + key, uri);
+          savedNames.push(key);
+        }
+      }
+
+      const meta = {
+        updatedAt: Date.now(),
+        deviceLabel: cleanStr(body && body.deviceLabel) || "iPhone",
+        preset: cleanStr(body && body.preset) || "droplet",
+        defaults: (body && body.defaults) || {
+          small: "small_top_left",
+          medium: "medium_top",
+          large: "large_top"
+        },
+        luma: (body && body.luma) || {}
+      };
+      ctx.storage.setJSON(BG_META_KEY, meta);
+
+      if (typeof ctx.notify === "function") {
+        ctx.notify({
+          title: "💧 液态玻璃壁纸已同步",
+          body: `已生成 ${savedNames.length} 个桌面坐标切片，打开 Egern 小组件画廊点一下组件即可立即刷新。`
+        });
+      }
+
+      return ctx.respond({
+        status: 200,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "no-store"
+        },
+        body: JSON.stringify({ ok: true, count: savedNames.length })
+      });
+    } catch (err) {
+      return ctx.respond({
+        status: 400,
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+        body: JSON.stringify({ ok: false, error: String((err && err.message) || err) })
+      });
+    }
+  }
+
+  if (method === "POST" && reqUrl.includes("/aura-glass/clear")) {
+    const allSlots = [
+      "small_top_left",
+      "small_top_right",
+      "small_middle_left",
+      "small_middle_right",
+      "small_bottom_left",
+      "small_bottom_right",
+      "medium_top",
+      "medium_middle",
+      "medium_bottom",
+      "large_top",
+      "large_bottom"
+    ];
+    for (const k of allSlots) {
+      try {
+        ctx.storage.delete(BG_SLOT_PREFIX + k);
+      } catch (_) {}
+    }
+    try {
+      ctx.storage.delete(BG_META_KEY);
+    } catch (_) {}
+
+    return ctx.respond({
+      status: 200,
+      headers: { "Content-Type": "application/json; charset=utf-8" },
+      body: JSON.stringify({ ok: true })
+    });
+  }
+
+  const currentMeta = storageGetJSON(ctx, BG_META_KEY);
+  return ctx.respond({
+    status: 200,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store"
+    },
+    body: buildStudioHtml(currentMeta)
+  });
+}
+
+function buildStudioHtml(currentMeta) {
+  const statusBadge = currentMeta
+    ? `已绑定壁纸（${currentMeta.deviceLabel || "iPhone"} · ${new Date(currentMeta.updatedAt).toLocaleTimeString()}）`
+    : "尚未绑定壁纸截图";
+
+  return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Aura Glass · 液态玻璃光学工作台</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --glass: rgba(255, 255, 255, 0.08);
+    --border: rgba(255, 255, 255, 0.18);
+    --accent: #38bdf8;
+    --good: #34d399;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0;
+    padding: 18px 16px 44px;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", sans-serif;
+    background: radial-gradient(circle at 15% 10%, #162a4a 0%, #09111f 55%, #050811 100%);
+    color: #f8fafc;
+    min-height: 100vh;
+  }
+  .hero {
+    padding: 16px;
+    border-radius: 22px;
+    background: linear-gradient(135deg, rgba(56,189,248,0.18), rgba(167,139,250,0.10));
+    border: 1px solid var(--border);
+    margin-bottom: 14px;
+  }
+  .hero h1 { margin: 0 0 6px; font-size: 20px; font-weight: 700; letter-spacing: -0.3px; }
+  .hero p { margin: 0; font-size: 12.5px; color: rgba(248,250,252,0.75); line-height: 1.5; }
+  .status-pill {
+    display: inline-block;
+    margin-top: 10px;
+    padding: 4px 10px;
+    border-radius: 99px;
+    font-size: 11.5px;
+    font-weight: 600;
+    background: rgba(52,211,153,0.16);
+    color: #6ee7b7;
+    border: 1px solid rgba(52,211,153,0.32);
+  }
+  .card {
+    background: var(--glass);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    padding: 15px;
+    margin-bottom: 14px;
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+  }
+  .step-title {
+    font-size: 14px;
+    font-weight: 700;
+    margin: 0 0 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .hint { font-size: 12px; color: rgba(248,250,252,0.64); line-height: 1.45; margin-bottom: 10px; }
+  .upload-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    padding: 13px;
+    border-radius: 14px;
+    background: rgba(56,189,248,0.16);
+    border: 1px dashed rgba(56,189,248,0.55);
+    color: #7dd3fc;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  input[type="file"] { display: none; }
+  .seg-row { display: flex; gap: 7px; flex-wrap: wrap; margin-bottom: 10px; }
+  .seg-btn {
+    flex: 1;
+    min-width: 78px;
+    padding: 8px 10px;
+    border-radius: 11px;
+    border: 1px solid rgba(255,255,255,0.14);
+    background: rgba(255,255,255,0.05);
+    color: rgba(255,255,255,0.82);
+    font-size: 12.5px;
+    font-weight: 600;
+    text-align: center;
+    cursor: pointer;
+  }
+  .seg-btn.active {
+    background: rgba(56,189,248,0.24);
+    border-color: #38bdf8;
+    color: #ffffff;
+  }
+  .slider-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 8px 0;
+    font-size: 12px;
+    color: rgba(255,255,255,0.8);
+  }
+  .slider-row span.lbl { width: 76px; flex-shrink: 0; }
+  .slider-row input[type="range"] { flex: 1; accent-color: #38bdf8; }
+  .slider-row span.val { width: 38px; text-align: right; font-variant-numeric: tabular-nums; color: #7dd3fc; }
+  .preview-wrap {
+    margin-top: 10px;
+    padding: 12px;
+    border-radius: 16px;
+    background: rgba(0,0,0,0.28);
+    border: 1px solid rgba(255,255,255,0.08);
+    text-align: center;
+  }
+  canvas#previewCanvas {
+    max-width: 100%;
+    height: auto;
+    border-radius: 20px;
+    box-shadow: 0 10px 28px rgba(0,0,0,0.45);
+  }
+  .primary-btn {
+    width: 100%;
+    padding: 15px;
+    border: none;
+    border-radius: 16px;
+    background: linear-gradient(135deg, #38bdf8, #6366f1);
+    color: #fff;
+    font-size: 15px;
+    font-weight: 700;
+    cursor: pointer;
+    box-shadow: 0 8px 24px rgba(56,189,248,0.32);
+  }
+  .primary-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .ghost-btn {
+    width: 100%;
+    margin-top: 10px;
+    padding: 11px;
+    border-radius: 13px;
+    border: 1px solid rgba(255,255,255,0.16);
+    background: transparent;
+    color: rgba(255,255,255,0.68);
+    font-size: 12.5px;
+    cursor: pointer;
+  }
+  .toast {
+    margin-top: 12px;
+    padding: 11px 13px;
+    border-radius: 13px;
+    font-size: 12.5px;
+    line-height: 1.45;
+    display: none;
+  }
+  .toast.ok { display: block; background: rgba(52,211,153,0.18); border: 1px solid rgba(52,211,153,0.4); color: #a7f3d0; }
+  .toast.err { display: block; background: rgba(251,113,133,0.18); border: 1px solid rgba(251,113,133,0.4); color: #fecdd3; }
+</style>
+</head>
+<body>
+  <div class="hero">
+    <h1>💧 Aura Glass 液态玻璃工作台</h1>
+    <p>保持 iOS <b>彩色桌面模式</b>，通过壁纸精准对齐 + 超椭圆曲面边缘折射着色器，生成原生级 iOS 26/27 液态玻璃背景（全程在手机本地处理，不上传任何外网）。</p>
+    <div class="status-pill" id="statusPill">${statusBadge}</div>
+  </div>
+
+  <div class="card">
+    <div class="step-title"><span>1. 选择空白桌面截图</span><span id="deviceInfo" style="font-size:11.5px;color:#7dd3fc;">待选择</span></div>
+    <div class="hint">长按 iPhone 桌面空白处进入抖动编辑状态，滑到最右侧<b>没有任何图标的空白页</b>截屏，然后点击下方选择该截图（墙纸请关闭视角缩放）。</div>
+    <label class="upload-btn">
+      <input type="file" id="fileInput" accept="image/*">
+      <span id="uploadLabel">📸 从相册选择空白桌面截图</span>
+    </label>
+    <div style="margin-top:10px;">
+      <div class="hint" style="margin-bottom:6px;">桌面图标样式（决定组件纵向坐标）：</div>
+      <div class="seg-row" id="iconModeRow">
+        <div class="seg-btn active" data-mode="text">标准图标（带文字）</div>
+        <div class="seg-btn" data-mode="notext">大图标（无文字）</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="step-title"><span>2. 选择小组件在桌面的位置</span></div>
+    <div class="hint">系统会一次性切好全部位置，下方所选将作为中号/大号/小号组件的默认显示位置：</div>
+    <div class="seg-row" id="sizeTabRow">
+      <div class="seg-btn active" data-size="medium">中号 (Medium)</div>
+      <div class="seg-btn" data-size="large">大号 (Large)</div>
+      <div class="seg-btn" data-size="small">小号 (Small)</div>
+    </div>
+    <div class="seg-row" id="slotRow"></div>
+    <div class="slider-row">
+      <span class="lbl">纵向微调 Y</span>
+      <input type="range" id="offsetY" min="-40" max="40" value="0">
+      <span class="val" id="offsetYVal">0px</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="step-title"><span>3. iOS 26/27 液态玻璃光学折射</span></div>
+    <div class="seg-row" id="presetRow">
+      <div class="seg-btn active" data-preset="droplet">💧 水滴清透折射</div>
+      <div class="seg-btn" data-preset="frosted">🌫️ 凝霜柔焦玻璃</div>
+      <div class="seg-btn" data-preset="seamless">🪟 隐形无缝穿透</div>
+    </div>
+    <div class="slider-row">
+      <span class="lbl">边缘透镜折射</span>
+      <input type="range" id="refractInput" min="0" max="26" value="15">
+      <span class="val" id="refractVal">15</span>
+    </div>
+    <div class="slider-row">
+      <span class="lbl">玻璃柔焦雾度</span>
+      <input type="range" id="blurInput" min="0" max="18" value="1">
+      <span class="val" id="blurVal">1px</span>
+    </div>
+    <div class="slider-row">
+      <span class="lbl">镜面高光强度</span>
+      <input type="range" id="rimInput" min="0" max="100" value="68">
+      <span class="val" id="rimVal">68%</span>
+    </div>
+    <div class="preview-wrap">
+      <div class="hint" style="margin-bottom:8px;">实时光学折射预览（注意圆角边缘的水滴弯曲折射与菲涅尔高光）：</div>
+      <canvas id="previewCanvas" width="680" height="318"></canvas>
+    </div>
+  </div>
+
+  <button class="primary-btn" id="saveBtn" disabled>✨ 一键生成并同步到 Egern 小组件</button>
+  <button class="ghost-btn" id="clearBtn">清除已绑定的壁纸背景</button>
+  <div class="toast" id="toastBox"></div>
+
+<script>
+const PHONE_SPECS = {
+  "2868": { name: "iPhone 16/17 Pro Max", text: { small: 510, medium: 1092, large: 1146, left: 114, right: 696, top: 276, middle: 912, bottom: 1548 }, notext: { small: 530, medium: 1138, large: 1136, left: 91, right: 699, top: 276, middle: 882, bottom: 1488 } },
+  "2796": { name: "iPhone 14/15 Pro Max · 15/16 Plus", text: { small: 510, medium: 1092, large: 1146, left: 98, right: 681, top: 252, middle: 888, bottom: 1524 }, notext: { small: 530, medium: 1139, large: 1136, left: 75, right: 684, top: 252, middle: 858, bottom: 1464 } },
+  "2736": { name: "iPhone 17 Air", text: { small: 498, medium: 1068, large: 1122, left: 96, right: 666, top: 264, middle: 888, bottom: 1512 }, notext: { small: 516, medium: 1104, large: 1104, left: 78, right: 666, top: 264, middle: 858, bottom: 1452 } },
+  "2622": { name: "iPhone 16/17 Pro · 17", text: { small: 486, medium: 1032, large: 1098, left: 87, right: 633, top: 261, middle: 872, bottom: 1485 }, notext: { small: 495, medium: 1037, large: 1035, left: 84, right: 626, top: 270, middle: 810, bottom: 1350 } },
+  "2556": { name: "iPhone 14 Pro · 15/15 Pro · 16", text: { small: 474, medium: 1017, large: 1062, left: 81, right: 624, top: 240, middle: 828, bottom: 1416 }, notext: { small: 495, medium: 1047, large: 1047, left: 66, right: 618, top: 243, middle: 795, bottom: 1347 } },
+  "2778": { name: "iPhone 12/13 Pro Max · 14 Plus", text: { small: 510, medium: 1092, large: 1146, left: 96, right: 678, top: 246, middle: 882, bottom: 1518 } },
+  "2532": { name: "iPhone 12/13/14 · 12/13 Pro", text: { small: 474, medium: 1014, large: 1062, left: 78, right: 618, top: 231, middle: 819, bottom: 1407 } },
+  "2688": { name: "iPhone XS Max · 11 Pro Max", text: { small: 507, medium: 1080, large: 1137, left: 81, right: 654, top: 228, middle: 858, bottom: 1488 } },
+  "2436": { name: "iPhone X/XS/11 Pro · 12/13 mini", text: { small: 465, medium: 987, large: 1035, left: 69, right: 591, top: 231, middle: 801, bottom: 1371 } },
+  "1792": { name: "iPhone XR · 11", text: { small: 338, medium: 720, large: 758, left: 55, right: 437, top: 159, middle: 579, bottom: 999 } },
+  "1334": { name: "iPhone SE 2/3 · 7/8", text: { small: 296, medium: 642, large: 648, left: 54, right: 400, top: 60, middle: 412, bottom: 764 } }
+};
+
+const SLOT_OPTIONS = {
+  medium: [
+    { id: "medium_top", label: "顶部 (第一行)" },
+    { id: "medium_middle", label: "中部 (第二行)" },
+    { id: "medium_bottom", label: "底部 (第三行)" }
+  ],
+  large: [
+    { id: "large_top", label: "上半屏 (1-2行)" },
+    { id: "large_bottom", label: "下半屏 (2-3行)" }
+  ],
+  small: [
+    { id: "small_top_left", label: "左上" },
+    { id: "small_top_right", label: "右上" },
+    { id: "small_middle_left", label: "左中" },
+    { id: "small_middle_right", label: "右中" },
+    { id: "small_bottom_left", label: "左下" },
+    { id: "small_bottom_right", label: "右下" }
+  ]
+};
+
+let loadedImg = null;
+let iconMode = "text";
+let activeSize = "medium";
+let chosenDefaults = {
+  medium: "medium_top",
+  large: "large_top",
+  small: "small_top_left"
+};
+let preset = "droplet";
+
+function getGridSpec(w, h) {
+  const entry = PHONE_SPECS[String(h)];
+  if (entry) {
+    const grid = (iconMode === "notext" && entry.notext) ? entry.notext : entry.text;
+    return { label: entry.name + " (" + w + "×" + h + ")", grid };
+  }
+  // 任意未知分辨率自适应比例推算
+  const small = Math.round(w * 0.398);
+  const left = Math.round(w * 0.072);
+  const medium = w - left * 2;
+  const right = left + small + (medium - small * 2);
+  const top = Math.round(h * 0.095);
+  const vGap = Math.round(h * 0.044);
+  const middle = top + small + vGap;
+  const bottom = middle + small + vGap;
+  const large = small * 2 + vGap;
+  return {
+    label: "自适应屏幕 (" + w + "×" + h + ")",
+    grid: { small, medium, large, left, right, top, middle, bottom }
+  };
+}
+
+function getSlotRect(grid, slotId, yShift) {
+  const dy = Number(yShift) || 0;
+  const map = {
+    small_top_left:      { x: grid.left,  y: grid.top + dy,    w: grid.small,  h: grid.small },
+    small_top_right:     { x: grid.right, y: grid.top + dy,    w: grid.small,  h: grid.small },
+    small_middle_left:   { x: grid.left,  y: grid.middle + dy, w: grid.small,  h: grid.small },
+    small_middle_right:  { x: grid.right, y: grid.middle + dy, w: grid.small,  h: grid.small },
+    small_bottom_left:   { x: grid.left,  y: grid.bottom + dy, w: grid.small,  h: grid.small },
+    small_bottom_right:  { x: grid.right, y: grid.bottom + dy, w: grid.small,  h: grid.small },
+    medium_top:          { x: grid.left,  y: grid.top + dy,    w: grid.medium, h: grid.small },
+    medium_middle:       { x: grid.left,  y: grid.middle + dy, w: grid.medium, h: grid.small },
+    medium_bottom:       { x: grid.left,  y: grid.bottom + dy, w: grid.medium, h: grid.small },
+    large_top:           { x: grid.left,  y: grid.top + dy,    w: grid.medium, h: grid.large },
+    large_bottom:        { x: grid.left,  y: grid.middle + dy, w: grid.medium, h: grid.large }
+  };
+  return map[slotId];
+}
+
+// 核心：自研 iOS 26 / 27 超椭圆曲面液态玻璃折射像素着色器
+function renderLiquidGlassSlice(img, rect, opts, targetCanvas) {
+  const maxW = rect.w > rect.h ? 720 : (rect.h > rect.w * 1.1 ? 680 : 360);
+  const scale = Math.min(1, maxW / rect.w);
+  const outW = Math.round(rect.w * scale);
+  const outH = Math.round(rect.h * scale);
+
+  const canvas = targetCanvas || document.createElement("canvas");
+  canvas.width = outW;
+  canvas.height = outH;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+
+  // 采样外扩边距，供曲面边缘折射向四周取色
+  const pad = 28;
+  const srcCanvas = document.createElement("canvas");
+  srcCanvas.width = outW + pad * 2;
+  srcCanvas.height = outH + pad * 2;
+  const sctx = srcCanvas.getContext("2d", { willReadFrequently: true });
+
+  const sx = rect.x - pad / scale;
+  const sy = rect.y - pad / scale;
+  const sw = rect.w + (pad * 2) / scale;
+  const sh = rect.h + (pad * 2) / scale;
+  sctx.drawImage(img, sx, sy, sw, sh, 0, 0, srcCanvas.width, srcCanvas.height);
+
+  // 可选柔焦层（使用双通道降采样盒式平滑以兼容 iOS Safari Canvas，不依赖 ctx.filter）
+  let interiorCanvas = srcCanvas;
+  if (opts.blurPx > 0) {
+    interiorCanvas = boxBlurCanvas(srcCanvas, opts.blurPx);
+  }
+
+  const rawData = sctx.getImageData(0, 0, srcCanvas.width, srcCanvas.height).data;
+  const blurData = interiorCanvas.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, srcCanvas.width, srcCanvas.height).data;
+  const outImg = ctx.createImageData(outW, outH);
+  const dst = outImg.data;
+
+  const swTotal = srcCanvas.width;
+  const shTotal = srcCanvas.height;
+  const radius = Math.min(outW, outH) * 0.215;
+  const bevel = Math.min(outW, outH) * 0.115;
+  const refractAmp = opts.refractPx;
+  const halfW = outW * 0.5;
+  const halfH = outH * 0.5;
+  const boxW = halfW - radius;
+  const boxH = halfH - radius;
+
+  let lumaSum = 0;
+  let lumaCount = 0;
+
+  const sampleChannel = (arr, fx, fy, ch) => {
+    const cx = fx < 0 ? 0 : (fx > swTotal - 1 ? swTotal - 1 : fx);
+    const cy = fy < 0 ? 0 : (fy > shTotal - 1 ? shTotal - 1 : fy);
+    const x0 = cx | 0;
+    const y0 = cy | 0;
+    const idx = (y0 * swTotal + x0) * 4 + ch;
+    return arr[idx];
+  };
+
+  for (let y = 0; y < outH; y++) {
+    const py = y - halfH;
+    const ay = Math.abs(py) - boxH;
+    for (let x = 0; x < outW; x++) {
+      const px = x - halfW;
+      const ax = Math.abs(px) - boxW;
+
+      // 圆角矩形有符号距离场 SDF（负值在内部，0 在边缘）
+      const qx = ax > 0 ? ax : 0;
+      const qy = ay > 0 ? ay : 0;
+      const outDist = Math.hypot(qx, qy);
+      const inDist = Math.min(Math.max(ax, ay), 0);
+      const sdf = outDist + inDist - radius;
+      const distFromEdge = -sdf;
+
+      let r, g, b;
+      const baseX = x + pad;
+      const baseY = y + pad;
+
+      if (refractAmp > 0 && distFromEdge > 0 && distFromEdge < bevel) {
+        // 曲面玻璃边缘透镜法线与三次平滑折射曲线
+        const t = 1 - distFromEdge / bevel;
+        const curve = t * t * (3 - 2 * t);
+        let nx = 0, ny = 0;
+        if (ax > 0 || ay > 0) {
+          const len = outDist || 1;
+          nx = (px >= 0 ? qx : -qx) / len;
+          ny = (py >= 0 ? qy : -qy) / len;
+        } else if (ax > ay) {
+          nx = px >= 0 ? 1 : -1;
+        } else {
+          ny = py >= 0 ? 1 : -1;
+        }
+
+        // 水滴边缘向内放大折射 + 微弱棱镜色散 (RGB Dispersion)
+        const disp = curve * refractAmp;
+        r = sampleChannel(rawData, baseX - nx * disp * 0.86, baseY - ny * disp * 0.86, 0);
+        g = sampleChannel(rawData, baseX - nx * disp * 1.00, baseY - ny * disp * 1.00, 1);
+        b = sampleChannel(rawData, baseX - nx * disp * 1.15, baseY - ny * disp * 1.15, 2);
+
+        // 45° 左上光源菲涅尔立体玻璃倒角高光
+        const lightDot = (-nx * 0.72 - ny * 0.69);
+        const fresnel = Math.pow(t, 2.2) * (opts.rimPct / 100);
+        const spec = lightDot > 0 ? fresnel * lightDot * 105 : fresnel * (-lightDot) * 36;
+        r = Math.min(255, r + spec);
+        g = Math.min(255, g + spec);
+        b = Math.min(255, b + spec * 1.05);
+      } else {
+        const idx = (baseY * swTotal + baseX) * 4;
+        r = blurData[idx];
+        g = blurData[idx + 1];
+        b = blurData[idx + 2];
+      }
+
+      if ((x & 3) === 0 && (y & 3) === 0) {
+        lumaSum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        lumaCount++;
+      }
+
+      const oIdx = (y * outW + x) * 4;
+      dst[oIdx] = r;
+      dst[oIdx + 1] = g;
+      dst[oIdx + 2] = b;
+      dst[oIdx + 3] = 255;
+    }
+  }
+
+  ctx.putImageData(outImg, 0, 0);
+
+  // 叠加细腻的 45° 斜向玻璃流光与超椭圆边缘镜面细线
+  const rimAlpha = (opts.rimPct / 100) * 0.62;
+  if (rimAlpha > 0.02) {
+    const sheen = ctx.createLinearGradient(0, 0, outW, outH);
+    sheen.addColorStop(0, "rgba(255,255,255," + (rimAlpha * 0.22).toFixed(3) + ")");
+    sheen.addColorStop(0.45, "rgba(255,255,255,0.01)");
+    sheen.addColorStop(1, "rgba(255,255,255," + (rimAlpha * 0.12).toFixed(3) + ")");
+    ctx.fillStyle = sheen;
+    ctx.fillRect(0, 0, outW, outH);
+
+    ctx.save();
+    roundRectPath(ctx, 1.2, 1.2, outW - 2.4, outH - 2.4, radius);
+    const borderGrad = ctx.createLinearGradient(0, 0, outW, outH);
+    borderGrad.addColorStop(0, "rgba(255,255,255," + Math.min(0.9, rimAlpha * 1.15).toFixed(3) + ")");
+    borderGrad.addColorStop(0.5, "rgba(255,255,255," + (rimAlpha * 0.22).toFixed(3) + ")");
+    borderGrad.addColorStop(1, "rgba(255,255,255," + (rimAlpha * 0.65).toFixed(3) + ")");
+    ctx.strokeStyle = borderGrad;
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  const avgLuma = lumaCount ? lumaSum / lumaCount : 90;
+  return {
+    dataUri: canvas.toDataURL("image/jpeg", 0.86),
+    lumaState: avgLuma > 162 ? "bright" : "dark"
+  };
+}
+
+// 兼容 iOS Safari 的高性能多遍缩放平滑模糊（iOS Safari 2D Canvas 不支持 ctx.filter='blur()'）
+function boxBlurCanvas(sourceCanvas, radiusPx) {
+  const w = sourceCanvas.width;
+  const h = sourceCanvas.height;
+  const factor = Math.max(1.5, 1 + radiusPx * 0.42);
+  const sw = Math.max(16, Math.round(w / factor));
+  const sh = Math.max(16, Math.round(h / factor));
+
+  const tmp = document.createElement("canvas");
+  tmp.width = sw;
+  tmp.height = sh;
+  const tctx = tmp.getContext("2d");
+  tctx.imageSmoothingEnabled = true;
+  tctx.imageSmoothingQuality = "high";
+  tctx.drawImage(sourceCanvas, 0, 0, sw, sh);
+
+  const out = document.createElement("canvas");
+  out.width = w;
+  out.height = h;
+  const octx = out.getContext("2d");
+  octx.imageSmoothingEnabled = true;
+  octx.imageSmoothingQuality = "high";
+  octx.drawImage(tmp, 0, 0, sw, sh, 0, 0, w, h);
+  return out;
+}
+
+function roundRectPath(ctx, x, y, w, h, r) {
+  const rr = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.closePath();
+}
+
+function getShaderOpts() {
+  return {
+    refractPx: Number(document.getElementById("refractInput").value),
+    blurPx: Number(document.getElementById("blurInput").value),
+    rimPct: Number(document.getElementById("rimInput").value)
+  };
+}
+
+function renderSlotButtons() {
+  const container = document.getElementById("slotRow");
+  container.innerHTML = "";
+  for (const item of SLOT_OPTIONS[activeSize]) {
+    const btn = document.createElement("div");
+    btn.className = "seg-btn" + (chosenDefaults[activeSize] === item.id ? " active" : "");
+    btn.textContent = item.label;
+    btn.onclick = () => {
+      chosenDefaults[activeSize] = item.id;
+      renderSlotButtons();
+      updatePreview();
+    };
+    container.appendChild(btn);
+  }
+}
+
+function updatePreview() {
+  const canvas = document.getElementById("previewCanvas");
+  if (!loadedImg) return;
+  const spec = getGridSpec(loadedImg.naturalWidth, loadedImg.naturalHeight);
+  document.getElementById("deviceInfo").textContent = spec.label;
+  const slotId = chosenDefaults[activeSize];
+  const rect = getSlotRect(spec.grid, slotId, document.getElementById("offsetY").value);
+  renderLiquidGlassSlice(loadedImg, rect, getShaderOpts(), canvas);
+}
+
+function showToast(msg, ok) {
+  const el = document.getElementById("toastBox");
+  el.className = "toast " + (ok ? "ok" : "err");
+  el.textContent = msg;
+}
+
+document.getElementById("fileInput").addEventListener("change", (e) => {
+  const file = e.target.files && e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = (ev) => {
+    const img = new Image();
+    img.onload = () => {
+      loadedImg = img;
+      document.getElementById("uploadLabel").textContent = "✅ 已载入壁纸 (" + img.naturalWidth + "×" + img.naturalHeight + ") · 点击可重选";
+      document.getElementById("saveBtn").disabled = false;
+      updatePreview();
+    };
+    img.src = ev.target.result;
+  };
+  reader.readAsDataURL(file);
+});
+
+document.getElementById("iconModeRow").addEventListener("click", (e) => {
+  const btn = e.target.closest(".seg-btn");
+  if (!btn) return;
+  iconMode = btn.dataset.mode;
+  document.querySelectorAll("#iconModeRow .seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
+  updatePreview();
+});
+
+document.getElementById("sizeTabRow").addEventListener("click", (e) => {
+  const btn = e.target.closest(".seg-btn");
+  if (!btn) return;
+  activeSize = btn.dataset.size;
+  document.querySelectorAll("#sizeTabRow .seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
+  renderSlotButtons();
+  updatePreview();
+});
+
+document.getElementById("presetRow").addEventListener("click", (e) => {
+  const btn = e.target.closest(".seg-btn");
+  if (!btn) return;
+  preset = btn.dataset.preset;
+  document.querySelectorAll("#presetRow .seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
+  if (preset === "droplet") {
+    document.getElementById("refractInput").value = 15;
+    document.getElementById("blurInput").value = 1;
+    document.getElementById("rimInput").value = 68;
+  } else if (preset === "frosted") {
+    document.getElementById("refractInput").value = 18;
+    document.getElementById("blurInput").value = 9;
+    document.getElementById("rimInput").value = 78;
+  } else {
+    document.getElementById("refractInput").value = 0;
+    document.getElementById("blurInput").value = 0;
+    document.getElementById("rimInput").value = 28;
+  }
+  syncSliderLabels();
+  updatePreview();
+});
+
+function syncSliderLabels() {
+  document.getElementById("offsetYVal").textContent = document.getElementById("offsetY").value + "px";
+  document.getElementById("refractVal").textContent = document.getElementById("refractInput").value;
+  document.getElementById("blurVal").textContent = document.getElementById("blurInput").value + "px";
+  document.getElementById("rimVal").textContent = document.getElementById("rimInput").value + "%";
+}
+
+["offsetY", "refractInput", "blurInput", "rimInput"].forEach((id) => {
+  document.getElementById(id).addEventListener("input", () => {
+    syncSliderLabels();
+    updatePreview();
+  });
+});
+
+document.getElementById("saveBtn").addEventListener("click", async () => {
+  if (!loadedImg) return;
+  const btn = document.getElementById("saveBtn");
+  btn.disabled = true;
+  btn.textContent = "⏳ 正在生成全部位置液态玻璃切片...";
+  try {
+    await new Promise((r) => setTimeout(r, 30));
+    const spec = getGridSpec(loadedImg.naturalWidth, loadedImg.naturalHeight);
+    const yShift = document.getElementById("offsetY").value;
+    const opts = getShaderOpts();
+    const allSlotIds = [
+      "small_top_left", "small_top_right",
+      "small_middle_left", "small_middle_right",
+      "small_bottom_left", "small_bottom_right",
+      "medium_top", "medium_middle", "medium_bottom",
+      "large_top", "large_bottom"
+    ];
+    const slots = {};
+    const luma = {};
+    for (const id of allSlotIds) {
+      const rect = getSlotRect(spec.grid, id, yShift);
+      const res = renderLiquidGlassSlice(loadedImg, rect, opts);
+      slots[id] = res.dataUri;
+      luma[id] = res.lumaState;
+    }
+
+    const resp = await fetch("/aura-glass/save", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        deviceLabel: spec.label,
+        preset,
+        defaults: chosenDefaults,
+        luma,
+        slots
+      })
+    });
+    const data = await resp.json();
+    if (!data.ok) throw new Error(data.error || "保存失败");
+    document.getElementById("statusPill").textContent = "✅ 已同步 (" + spec.label + ")";
+    showToast("🎉 液态玻璃背景已同步到 Egern！现在打开 Egern「分析 → 小组件画廊」点一下该组件（或等待桌面自动刷新）即可看到彩色桌面液态玻璃透明效果！", true);
+  } catch (err) {
+    showToast("同步失败：" + err.message + "（请确认 Egern VPN 开关已开启）", false);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "✨ 一键生成并同步到 Egern 小组件";
+  }
+});
+
+document.getElementById("clearBtn").addEventListener("click", async () => {
+  try {
+    await fetch("/aura-glass/clear", { method: "POST" });
+    document.getElementById("statusPill").textContent = "已清除绑定壁纸";
+    showToast("已清除自定义壁纸切片。", true);
+  } catch (err) {
+    showToast("清除失败：" + err.message, false);
+  }
+});
+
+renderSlotButtons();
+</script>
+</body>
+</html>`;
+}
+
+/* ============================================================================
+ * PART B: 小组件数据探测与彩色桌面液态玻璃渲染引擎
+ * ========================================================================== */
+
 async function buildAuraGlassWidget(ctx) {
   const env = ctx.env || {};
   const family = ctx.widgetFamily || "systemMedium";
 
   const title = cleanStr(env.WIDGET_TITLE) || "Aura Glass";
   const tint = normalizeTint(env.GLASS_TINT);
+  const posOverride = cleanStr(env.WIDGET_POSITION) || "auto";
   const proxyPolicy = cleanStr(env.PROXY_POLICY);
   const hideIp = String(env.HIDE_IP || "false").trim().toLowerCase() === "true";
-  const tapUrl = cleanStr(env.TAP_URL) || "egern://";
+  const userTapUrl = cleanStr(env.TAP_URL);
   const refreshMinutes = clampNum(parseInt(env.REFRESH_MINUTES || "15", 10), 5, 180, 15);
 
-  const G = createGlassPalette(tint);
+  // 读取对应桌面坐标的液态玻璃折射壁纸切片
+  const wallBg = resolveSlotBackground(ctx, family, posOverride);
+  const G = createGlassPalette(tint, wallBg.luma);
   const local = readLocalNetwork(ctx.device);
-  const cached = storageGet(ctx, STORAGE_KEY) || {};
+  const cached = storageGetJSON(ctx, TELEMETRY_KEY) || {};
 
-  // 所有网络探测统一包裹在 1900ms 全局硬截止时间内，确保绝不触发 iOS WidgetKit 快照超时灰屏
+  // 1900ms 硬超时保护，杜绝首屏快照超时灰屏
   const probeBundle = await withDeadline(
     Promise.all([
       probeLatency(ctx, "http://connect.rom.miui.com/generate_204", {
@@ -75,7 +889,7 @@ async function buildAuraGlassWidget(ctx) {
         fallbackNoPolicy: true
       })
     ]),
-    1950,
+    1900,
     [
       { ok: false, ms: 0 },
       { ip: "", country: "", org: "", asn: "", colo: "", ms: 0 },
@@ -114,7 +928,7 @@ async function buildAuraGlassWidget(ctx) {
   const histProxy = pushSample(cached.histProxy, proxyMs, MAX_POINTS);
   const histDirect = pushSample(cached.histDirect, directMs, MAX_POINTS);
 
-  storageSet(ctx, STORAGE_KEY, {
+  storageSetJSON(ctx, TELEMETRY_KEY, {
     proxyIp,
     countryCode,
     asnText,
@@ -137,9 +951,15 @@ async function buildAuraGlassWidget(ctx) {
 
   const score = computeQualityScore(directMs, proxyMs, services);
 
+  // 若尚未绑定桌面截图，点击小组件直接跳转到本地液态玻璃工作台；已绑定则打开 Egern（右上角设置胶囊仍可随时进工作台）
+  const rootTapUrl = userTapUrl || (wallBg.hasCustomWallpaper ? "egern://" : STUDIO_URL);
+
   const model = {
     title,
-    tapUrl,
+    tapUrl: rootTapUrl,
+    studioUrl: STUDIO_URL,
+    hasWallpaper: wallBg.hasCustomWallpaper,
+    bgImageUri: wallBg.dataUri,
     refreshAfter: new Date(Date.now() + refreshMinutes * 60000).toISOString(),
     timeText: formatClockNow(),
     policyLabel: proxyPolicy || "智能分流",
@@ -175,64 +995,144 @@ async function buildAuraGlassWidget(ctx) {
   return renderMedium(model, G);
 }
 
+function resolveSlotBackground(ctx, family, posOverride) {
+  const meta = storageGetJSON(ctx, BG_META_KEY);
+  const sizeGroup =
+    family === "systemSmall"
+      ? "small"
+      : family === "systemLarge" || family === "systemExtraLarge"
+      ? "large"
+      : "medium";
+
+  let slotKey = "";
+  if (posOverride && posOverride !== "auto") {
+    if (sizeGroup === "medium" && ["top", "middle", "bottom"].includes(posOverride)) {
+      slotKey = `medium_${posOverride}`;
+    } else if (sizeGroup === "large" && ["top", "bottom"].includes(posOverride)) {
+      slotKey = `large_${posOverride}`;
+    } else if (sizeGroup === "small") {
+      const norm = posOverride.replace("-", "_");
+      slotKey = norm.startsWith("small_") ? norm : `small_${norm}`;
+    }
+  }
+
+  if (!slotKey) {
+    slotKey =
+      (meta && meta.defaults && meta.defaults[sizeGroup]) ||
+      (sizeGroup === "small"
+        ? "small_top_left"
+        : sizeGroup === "large"
+        ? "large_top"
+        : "medium_top");
+  }
+
+  let savedUri = "";
+  try {
+    savedUri = (ctx.storage && ctx.storage.get(BG_SLOT_PREFIX + slotKey)) || "";
+  } catch (_) {}
+
+  if (savedUri && savedUri.startsWith("data:image/")) {
+    const luma = (meta && meta.luma && meta.luma[slotKey]) || "dark";
+    return {
+      hasCustomWallpaper: true,
+      dataUri: savedUri,
+      luma
+    };
+  }
+
+  // 尚未上传桌面截图时，提供高通透流光棱镜玻璃 SVG 背景（避免出现死黑底板）
+  return {
+    hasCustomWallpaper: false,
+    dataUri: buildDefaultPrismGlassSvg(sizeGroup),
+    luma: "dark"
+  };
+}
+
+function buildDefaultPrismGlassSvg(sizeGroup) {
+  const W = sizeGroup === "small" ? 170 : 360;
+  const H = sizeGroup === "large" ? 376 : 170;
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${W * 2}" height="${H * 2}" viewBox="0 0 ${W} ${H}">` +
+    `<defs>` +
+    `<linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">` +
+    `<stop offset="0%" stop-color="#1E3A5F"/>` +
+    `<stop offset="52%" stop-color="#152238"/>` +
+    `<stop offset="100%" stop-color="#231942"/>` +
+    `</linearGradient>` +
+    `<radialGradient id="orb1" cx="18%" cy="18%" r="65%">` +
+    `<stop offset="0%" stop-color="#38BDF8" stop-opacity="0.45"/>` +
+    `<stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>` +
+    `</radialGradient>` +
+    `<radialGradient id="orb2" cx="85%" cy="82%" r="60%">` +
+    `<stop offset="0%" stop-color="#A78BFA" stop-opacity="0.40"/>` +
+    `<stop offset="100%" stop-color="#A78BFA" stop-opacity="0"/>` +
+    `</radialGradient>` +
+    `</defs>` +
+    `<rect width="${W}" height="${H}" fill="url(#bg)"/>` +
+    `<rect width="${W}" height="${H}" fill="url(#orb1)"/>` +
+    `<rect width="${W}" height="${H}" fill="url(#orb2)"/>` +
+    `<rect x="1" y="1" width="${W - 2}" height="${H - 2}" rx="24" fill="none" stroke="rgba(255,255,255,0.32)" stroke-width="1.5"/>` +
+    `</svg>`;
+  return encodeSvgDataUri(svg);
+}
+
 /* ============================================================================
- * 1. 真机验证 8 位 Hex 半透明液态玻璃配色 (兼容 iOS 26/27 Clear & Tinted 模式)
+ * 1. 基于壁纸区域真实亮度的自适应光学玻璃配色
  * ========================================================================== */
 
-function createGlassPalette(tint) {
-  const dual = (light, dark) => ({ light, dark });
+function createGlassPalette(tint, wallLuma) {
+  const isBright = wallLuma === "bright";
 
   if (tint === "frameless") {
-    // 纯悬浮无内框模式：连内层卡片底框也完全透明，仅文字与光环悬浮于系统液态玻璃之上
     return {
       frameless: true,
       cardFill: null,
       pillFill: null,
-      ink: dual("#0B1324", "#FFFFFF"),
-      sub: dual("#0F172AC7", "#FFFFFFCC"),
-      muted: dual("#0F172A88", "#FFFFFF88"),
-      cyan: dual("#0284C7", "#38BDF8"),
-      blue: dual("#2563EB", "#60A5FA"),
-      good: dual("#059669", "#34D399"),
-      warn: dual("#D97706", "#FBBF24"),
-      bad: dual("#E11D48", "#FB7185")
+      ink: isBright ? "#0B1324" : "#FFFFFF",
+      sub: isBright ? "#0F172AD6" : "#FFFFFFDB",
+      muted: isBright ? "#0F172A94" : "#FFFFFF9E",
+      cyan: isBright ? "#0369A1" : "#5CE1E6",
+      blue: isBright ? "#1D4ED8" : "#7DD3FC",
+      good: isBright ? "#047857" : "#34D399",
+      warn: isBright ? "#B45309" : "#FBBF24",
+      bad: isBright ? "#BE123C" : "#FB7185"
     };
   }
 
   if (tint === "aurora") {
     return {
       frameless: false,
-      cardFill: dual("#E6F7FF66", "#38BDF818"),
-      pillFill: dual("#F3E8FF54", "#A78BFA16"),
-      ink: dual("#0B1324", "#FFFFFF"),
-      sub: dual("#0F172AC2", "#FFFFFFC7"),
-      muted: dual("#0F172A85", "#FFFFFF85"),
-      cyan: dual("#0284C7", "#5CE1E6"),
-      blue: dual("#4F46E5", "#A78BFA"),
-      good: dual("#059669", "#34D399"),
-      warn: dual("#D97706", "#FBBF24"),
-      bad: dual("#E11D48", "#FB7185")
+      cardFill: isBright ? "#E6F7FF5E" : "#38BDF824",
+      pillFill: isBright ? "#F3E8FF52" : "#A78BFA22",
+      ink: isBright ? "#0B1324" : "#FFFFFF",
+      sub: isBright ? "#0F172ACC" : "#FFFFFFD6",
+      muted: isBright ? "#0F172A8C" : "#FFFFFF99",
+      cyan: isBright ? "#0284C7" : "#5CE1E6",
+      blue: isBright ? "#4F46E5" : "#C4B5FD",
+      good: isBright ? "#059669" : "#34D399",
+      warn: isBright ? "#D97706" : "#FBBF24",
+      bad: isBright ? "#E11D48" : "#FB7185"
     };
   }
 
-  // 默认 crystal：纯净无色偏超薄晶透层（根背景完全留空交给系统 Liquid Glass）
+  // 默认 crystal：超薄高透微浮雕玻璃层，让底层液态折射壁纸完整透出
   return {
     frameless: false,
-    cardFill: dual("#FFFFFF59", "#FFFFFF14"),
-    pillFill: dual("#FFFFFF42", "#FFFFFF10"),
-    ink: dual("#0B1324", "#FFFFFF"),
-    sub: dual("#0F172AC2", "#FFFFFFC4"),
-    muted: dual("#0F172A82", "#FFFFFF82"),
-    cyan: dual("#0284C7", "#38BDF8"),
-    blue: dual("#2563EB", "#60A5FA"),
-    good: dual("#059669", "#34D399"),
-    warn: dual("#D97706", "#FBBF24"),
-    bad: dual("#E11D48", "#FB7185")
+    cardFill: isBright ? "#FFFFFF5C" : "#FFFFFF1C",
+    pillFill: isBright ? "#FFFFFF4A" : "#FFFFFF18",
+    ink: isBright ? "#0B1324" : "#FFFFFF",
+    sub: isBright ? "#0F172ACC" : "#FFFFFFD6",
+    muted: isBright ? "#0F172A8A" : "#FFFFFF96",
+    cyan: isBright ? "#0284C7" : "#38BDF8",
+    blue: isBright ? "#2563EB" : "#60A5FA",
+    good: isBright ? "#059669" : "#34D399",
+    warn: isBright ? "#D97706" : "#FBBF24",
+    bad: isBright ? "#E11D48" : "#FB7185"
   };
 }
 
 /* ============================================================================
- * 2. 主屏幕小/中/大尺寸液态玻璃布局 (严格遵循真机 Flex/Spacer 约束)
+ * 2. 主屏幕小/中/大尺寸液态玻璃布局
  * ========================================================================== */
 
 function renderSmall(m, G) {
@@ -240,16 +1140,22 @@ function renderSmall(m, G) {
 
   return {
     type: "widget",
+    backgroundImage: m.bgImageUri,
     padding: 12,
-    gap: 8,
+    gap: 7,
     url: m.tapUrl,
     refreshAfter: m.refreshAfter,
     children: [
-      // 顶栏：连接胶囊 + 品质圆环
       row([
         glassPill(G, [
           symbol(m.local.icon, 11, G.cyan),
-          txt(m.local.shortLabel, 11, G.ink, "semibold", { minScale: 0.75 })
+          txt(
+            m.hasWallpaper ? m.local.shortLabel : "点此设透明",
+            10.5,
+            m.hasWallpaper ? G.ink : G.cyan,
+            "semibold",
+            { minScale: 0.72 }
+          )
         ]),
         spacer(),
         { type: "image", src: ringUri, width: 26, height: 26 }
@@ -257,7 +1163,6 @@ function renderSmall(m, G) {
 
       spacer(),
 
-      // 主玻璃舱：出口地区与 IP
       glassCard(
         G,
         [
@@ -266,7 +1171,7 @@ function renderSmall(m, G) {
             spacer(),
             m.proxy.colo ? txt(m.proxy.colo, 10, G.cyan, "bold") : null
           ]),
-          row([txt(m.proxy.ip, 12, G.sub, "semibold", { minScale: 0.65 }), spacer()]),
+          row([txt(m.proxy.ip, 11.5, G.sub, "semibold", { minScale: 0.65 }), spacer()]),
           row([
             txt([m.proxy.asn, m.proxy.org].filter(Boolean).join(" · ") || m.policyLabel, 10, G.muted, "medium", {
               minScale: 0.72
@@ -274,12 +1179,11 @@ function renderSmall(m, G) {
             spacer()
           ])
         ],
-        { padding: [9, 10], gap: 4, borderRadius: 14 }
+        { padding: [8, 10], gap: 3, borderRadius: 14 }
       ),
 
       spacer(),
 
-      // 底栏：直连与代理双胶囊
       row(
         [
           latencyPill(G, "直连", m.direct.ms),
@@ -297,31 +1201,45 @@ function renderMedium(m, G) {
 
   return {
     type: "widget",
+    backgroundImage: m.bgImageUri,
     padding: 12,
     gap: 8,
     url: m.tapUrl,
     refreshAfter: m.refreshAfter,
     children: [
-      // 顶部悬浮状态栏
       row(
         [
           glassPill(G, [
             symbol(m.local.icon, 11, G.cyan),
             txt(m.local.label, 11, G.ink, "semibold", { minScale: 0.75 })
           ]),
-          m.local.hasIpv6
+          !m.hasWallpaper
+            ? glassPill(
+                G,
+                [
+                  symbol("sparkles", 10, G.cyan),
+                  txt("点此绑定壁纸开启真透明", 10, G.ink, "semibold", { minScale: 0.75 })
+                ],
+                { padding: [3, 8], url: m.studioUrl }
+              )
+            : m.local.hasIpv6
             ? glassPill(G, [txt("IPv6", 10, G.good, "bold")], { padding: [3, 7] })
             : null,
           spacer(),
-          symbol("clock", 10, G.muted),
-          txt(m.timeText, 10, G.muted, "medium")
+          glassPill(
+            G,
+            [
+              symbol("slider.horizontal.3", 10, G.muted),
+              txt(m.timeText, 10, G.muted, "medium")
+            ],
+            { padding: [3, 7], url: m.studioUrl }
+          )
         ],
         { gap: 6 }
       ),
 
       spacer(),
 
-      // 左右双联玻璃舱（固定高度避免 Egern flex 纵向撑爆）
       row(
         [
           glassCard(
@@ -381,29 +1299,44 @@ function renderLarge(m, G, isXL) {
 
   return {
     type: "widget",
+    backgroundImage: m.bgImageUri,
     padding: 14,
     gap: 9,
     url: m.tapUrl,
     refreshAfter: m.refreshAfter,
     children: [
-      // 1. 顶部液态玻璃悬浮栏
       row(
         [
           glassPill(G, [
             symbol("drop.halffull", 12, G.cyan),
             txt(m.title, 12, G.ink, "bold")
           ]),
-          glassPill(G, [
-            symbol(m.local.icon, 11, G.good),
-            txt(m.local.label, 11, G.sub, "medium", { minScale: 0.75 })
-          ]),
+          !m.hasWallpaper
+            ? glassPill(
+                G,
+                [
+                  symbol("sparkles", 11, G.cyan),
+                  txt("点此上传桌面截图 · 开启彩色桌面透明", 10.5, G.ink, "semibold", { minScale: 0.75 })
+                ],
+                { url: m.studioUrl }
+              )
+            : glassPill(G, [
+                symbol(m.local.icon, 11, G.good),
+                txt(m.local.label, 11, G.sub, "medium", { minScale: 0.75 })
+              ]),
           spacer(),
-          txt(m.timeText, 11, G.muted, "medium")
+          glassPill(
+            G,
+            [
+              symbol("slider.horizontal.3", 10, G.muted),
+              txt(m.timeText, 10.5, G.muted, "medium")
+            ],
+            { padding: [4, 8], url: m.studioUrl }
+          )
         ],
         { gap: 6 }
       ),
 
-      // 2. 双联主透视玻璃舱
       row(
         [
           glassCard(
@@ -445,7 +1378,6 @@ function renderLarge(m, G, isXL) {
 
       spacer(),
 
-      // 3. 中部双轨延迟液态波形舱
       glassCard(
         G,
         [
@@ -471,7 +1403,6 @@ function renderLarge(m, G, isXL) {
 
       spacer(),
 
-      // 4. 底部四联服务折射矩阵
       row(
         m.services.map((svc) =>
           glassCard(
@@ -495,7 +1426,7 @@ function renderLarge(m, G, isXL) {
 }
 
 /* ============================================================================
- * 3. 锁屏组件与异常安全兜底视图
+ * 3. 锁屏组件与异常兜底
  * ========================================================================== */
 
 function renderInline(m) {
@@ -539,12 +1470,14 @@ function renderRectangular(m) {
 }
 
 function renderEmergencyFallback(ctx, err) {
-  const G = createGlassPalette("crystal");
+  const G = createGlassPalette("crystal", "dark");
   const msg = shortenOrg(String((err && err.message) || err || "正在初始化"));
   return {
     type: "widget",
+    backgroundImage: buildDefaultPrismGlassSvg("medium"),
     padding: 14,
     gap: 6,
+    url: STUDIO_URL,
     refreshAfter: new Date(Date.now() + 5 * 60000).toISOString(),
     children: [
       row([symbol("drop.halffull", 14, G.cyan), spacer(5), txt("Aura Glass", 14, G.ink, "bold"), spacer()]),
@@ -552,7 +1485,7 @@ function renderEmergencyFallback(ctx, err) {
       glassCard(
         G,
         [
-          row([txt("液态玻璃组件已就绪", 13, G.ink, "semibold"), spacer()]),
+          row([txt("点此打开液态玻璃壁纸设置", 13, G.ink, "semibold"), spacer()]),
           row([txt(`状态：${msg}`, 11, G.sub, "regular", { maxLines: 2 }), spacer()])
         ],
         { padding: [10, 12], gap: 4, borderRadius: 14 }
@@ -563,7 +1496,7 @@ function renderEmergencyFallback(ctx, err) {
 }
 
 /* ============================================================================
- * 4. 基础 DSL 构造器 (无实验性属性，100% 兼容各版本 Egern)
+ * 4. DSL 原语与矢量图形生成器
  * ========================================================================== */
 
 function txt(text, size, color, weight = "regular", extra = {}) {
@@ -624,9 +1557,12 @@ function glassCard(G, children, opts = {}) {
   };
   if (!G.frameless && G.cardFill) {
     node.backgroundGradient = solidTranslucentGradient(G.cardFill);
+    node.borderWidth = 1;
+    node.borderColor = "#FFFFFF36";
   }
   if (opts.flex !== undefined) node.flex = opts.flex;
   if (opts.height !== undefined) node.height = opts.height;
+  if (opts.url) node.url = opts.url;
   return node;
 }
 
@@ -642,9 +1578,12 @@ function glassPill(G, children, opts = {}) {
   };
   if (!G.frameless && G.pillFill) {
     node.backgroundGradient = solidTranslucentGradient(G.pillFill);
+    node.borderWidth = 1;
+    node.borderColor = "#FFFFFF30";
   }
   if (opts.flex !== undefined) node.flex = opts.flex;
   if (opts.height !== undefined) node.height = opts.height;
+  if (opts.url) node.url = opts.url;
   return node;
 }
 
@@ -668,10 +1607,6 @@ function kvLine(G, k, v) {
   ]);
 }
 
-/* ============================================================================
- * 5. 真机验证 SVG 矢量图形编码器 (显式 3x 栅格尺寸 + URL 编码)
- * ========================================================================== */
-
 function encodeSvgDataUri(svg) {
   return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg).replace(/'/g, "%27");
 }
@@ -686,10 +1621,10 @@ function buildRingSvgUri(score) {
 
   const svg =
     `<svg xmlns="http://www.w3.org/2000/svg" width="126" height="126" viewBox="0 0 42 42">` +
-    `<circle cx="21" cy="21" r="${r}" fill="none" stroke="#8E8E93" stroke-opacity="0.28" stroke-width="3.4"/>` +
+    `<circle cx="21" cy="21" r="${r}" fill="rgba(15,23,42,0.18)" stroke="rgba(255,255,255,0.32)" stroke-width="3.4"/>` +
     `<circle cx="21" cy="21" r="${r}" fill="none" stroke="${color}" stroke-width="3.4" stroke-linecap="round" ` +
     `stroke-dasharray="${dash} ${rest}" transform="rotate(-90 21 21)"/>` +
-    `<text x="21" y="24.6" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,sans-serif" font-size="10.5" font-weight="700" fill="${color}">${val}</text>` +
+    `<text x="21" y="24.6" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,sans-serif" font-size="10.5" font-weight="700" fill="#FFFFFF">${val}</text>` +
     `</svg>`;
 
   return encodeSvgDataUri(svg);
@@ -724,12 +1659,12 @@ function buildWaveSvgUri(proxyHist, directHist, W, H) {
     `<svg xmlns="http://www.w3.org/2000/svg" width="${W * 3}" height="${H * 3}" viewBox="0 0 ${W} ${H}">` +
     `<defs>` +
     `<linearGradient id="wg" x1="0" y1="0" x2="0" y2="1">` +
-    `<stop offset="0%" stop-color="#38BDF8" stop-opacity="0.32"/>` +
+    `<stop offset="0%" stop-color="#38BDF8" stop-opacity="0.34"/>` +
     `<stop offset="100%" stop-color="#38BDF8" stop-opacity="0.0"/>` +
     `</linearGradient>` +
     `</defs>` +
     `<path d="${area}" fill="url(#wg)"/>` +
-    `<path d="${dPath}" fill="none" stroke="#34D399" stroke-opacity="0.85" stroke-width="1.6" stroke-linecap="round"/>` +
+    `<path d="${dPath}" fill="none" stroke="#34D399" stroke-opacity="0.88" stroke-width="1.6" stroke-linecap="round"/>` +
     `<path d="${pPath}" fill="none" stroke="#38BDF8" stroke-width="2.1" stroke-linecap="round"/>` +
     `<circle cx="${last.x}" cy="${last.y}" r="2.8" fill="#FFFFFF" stroke="#38BDF8" stroke-width="1.6"/>` +
     `</svg>`;
@@ -764,7 +1699,7 @@ function padHistory(list, seedFallback) {
 }
 
 /* ============================================================================
- * 6. 极速并发网络探测 (1.9s 硬超时上限) 与辅助工具
+ * 5. 极速网络探测与存储工具
  * ========================================================================== */
 
 function withDeadline(promise, ms, fallbackVal) {
@@ -801,7 +1736,7 @@ async function httpGetSafe(ctx, url, opts = {}) {
   }
   const reqOpts = {
     timeout: opts.timeout || 1500,
-    headers: { "User-Agent": "Egern-AuraGlass/2.0" }
+    headers: { "User-Agent": "Egern-AuraGlass/3.0" }
   };
   if (opts.policy) reqOpts.policy = opts.policy;
 
@@ -828,7 +1763,6 @@ async function probeLatency(ctx, url, opts = {}) {
 }
 
 async function probeExitInfo(ctx, policy, timeout) {
-  // 两个快速出口源并发竞速，谁先返回用谁，绝不串行苦等
   const tasks = [
     (async () => {
       const t0 = Date.now();
@@ -837,7 +1771,7 @@ async function probeExitInfo(ctx, policy, timeout) {
         timeout,
         fallbackNoPolicy: true
       });
-      if (!resp || resp.status !== 200) throw new Error("cf status");
+      if (!resp || resp.status !== 200) throw new Error("cf");
       const ms = Math.max(1, Date.now() - t0);
       const kv = {};
       for (const line of String(await resp.text()).split("\n")) {
@@ -854,7 +1788,7 @@ async function probeExitInfo(ctx, policy, timeout) {
         timeout,
         fallbackNoPolicy: true
       });
-      if (!resp || resp.status !== 200) throw new Error("ippure status");
+      if (!resp || resp.status !== 200) throw new Error("ippure");
       const ms = Math.max(1, Date.now() - t0);
       const data = JSON.parse(await resp.text());
       if (!data || !data.ip) throw new Error("no ip");
@@ -868,7 +1802,6 @@ async function probeExitInfo(ctx, policy, timeout) {
       };
     })()
   ];
-
   return await firstResolved(tasks, { ip: "", country: "", org: "", asn: "", colo: "", ms: 0 });
 }
 
@@ -931,8 +1864,8 @@ function readLocalNetwork(device) {
   if (ssid) {
     return {
       icon: "wifi",
-      label: trunc(ssid, 12),
-      shortLabel: trunc(ssid, 8),
+      label: trunc(ssid, 10),
+      shortLabel: trunc(ssid, 7),
       ipv4,
       hasIpv6: Boolean(ipv6),
       primaryDns: dns
@@ -942,8 +1875,8 @@ function readLocalNetwork(device) {
     const label = [carrier, radio].filter(Boolean).join(" ");
     return {
       icon: "antenna.radiowaves.left.and.right",
-      label: trunc(label || "蜂窝数据", 12),
-      shortLabel: trunc(carrier || radio || "5G", 8),
+      label: trunc(label || "蜂窝数据", 10),
+      shortLabel: trunc(carrier || radio || "5G", 7),
       ipv4,
       hasIpv6: Boolean(ipv6),
       primaryDns: dns
@@ -1045,7 +1978,7 @@ function pushSample(arr, val, limit) {
   return list.slice(-limit);
 }
 
-function storageGet(ctx, key) {
+function storageGetJSON(ctx, key) {
   try {
     return (ctx.storage && ctx.storage.getJSON(key)) || null;
   } catch (_) {
@@ -1053,7 +1986,7 @@ function storageGet(ctx, key) {
   }
 }
 
-function storageSet(ctx, key, val) {
+function storageSetJSON(ctx, key, val) {
   try {
     if (ctx.storage) ctx.storage.setJSON(key, val);
   } catch (_) {}
